@@ -174,7 +174,8 @@ export async function viewGenres() {
   const [ex, ch] = await Promise.all([api('/api/explore'), api('/api/charts')]);
   return {
     title: 'Genres · Cueup',
-    html: `<header class="page-head"><div class="eyebrow"><a href="/explore">Explore</a></div><h1>Music genres</h1><p class="dim">Pick a sound. Each genre has its own mixes, top DJs and events.</p></header>
+    html: `<a class="back-btn" href="/explore">${icon('chevL')}Explore</a>
+      <header class="page-head"><h1>Music genres</h1><p class="dim">Pick a sound. Each genre has its own mixes, top DJs and events.</p></header>
       <div class="genre-cards">${GENRES.map(g => {
         const a = mixArt({ id: 'genre-' + g.id, genre: g.id });
         const top = ch.charts[g.id] || [];
@@ -199,8 +200,9 @@ export async function viewGenre({ id, query }) {
   const [c1, c2, c3] = g.colors;
   return {
     title: `${g.name} · Cueup`,
-    html: `<header class="genre-hero" style="--c1:${c1};--c2:${c2};--c3:${c3}">
-        <span class="pill">Genre</span><h1>${esc(g.name)}</h1><p>${esc(g.blurb)}</p>
+    html: `<a class="back-btn" href="/genres">${icon('chevL')}All genres</a>
+      <header class="genre-hero" style="--c1:${c1};--c2:${c2};--c3:${c3}">
+        <a class="pill pill-link" href="/genres" title="See all genres">${icon('grid')}All genres</a><h1>${esc(g.name)}</h1><p>${esc(g.blurb)}</p>
         <div class="cta-row"><button class="btn primary" data-play-all="${mixes.map(m => m.id)}">${icon('play')}Play all</button><button class="btn glass" data-play-all="${mixes.map(m => m.id)}" data-shuffle>${icon('shuffle')}Shuffle</button></div>
       </header>
       ${ch.top.length ? `<section class="section charts"><div class="sec-row"><div><h2 class="sec-title">Top ${ch.top.length} ${esc(g.name)} DJs this week</h2><p class="dim small">Updated continuously from the last 7 days of plays, hearts and follows.</p></div></div>${chartList(ch.top)}</section>` : ''}

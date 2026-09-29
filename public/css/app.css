@@ -1214,3 +1214,11 @@ body[data-route="live"] #view { max-width: none; padding: 0; }
   .plans-row::-webkit-scrollbar { display: none; }
   .plan { flex: 0 0 78%; }
 }
+
+/* back links (genres) */
+.back-btn { display: inline-flex; align-items: center; gap: 4px; margin: -6px 0 14px -6px; padding: 6px 12px 6px 6px; border-radius: 999px; font-weight: 700; font-size: 14px; color: var(--text-2); transition: background 0.15s, color 0.15s; }
+.back-btn .i { width: 20px; height: 20px; }
+.back-btn:hover { background: var(--surface-2); color: var(--text); }
+.pill-link { transition: background 0.15s, transform 0.12s; }
+.pill-link:hover { background: rgba(0, 0, 0, 0.5) !important; transform: translateY(-1px); }
+.pill-link .i { width: 15px; height: 15px; }

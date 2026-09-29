@@ -18,6 +18,7 @@ const FILLED = {
 const STROKE = {
   heart: '<path d="M12 20.3s-7.6-4.6-9.4-9.3C1.4 7.7 3.5 4.4 6.9 4.4c2 0 3.5 1.1 5.1 3 1.6-1.9 3.1-3 5.1-3 3.4 0 5.5 3.3 4.3 6.6-1.8 4.7-9.4 9.3-9.4 9.3z"/>',
   home: '<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>',
+  grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
   compass: '<circle cx="12" cy="12" r="8.6"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
   library: '<path d="M5 4.5v15M9.5 4.5v15M14 5l5 14.5"/>',
   search: '<circle cx="11" cy="11" r="6.4"/><path d="m16 16 4.2 4.2"/>',
