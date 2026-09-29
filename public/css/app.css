@@ -755,7 +755,6 @@ body.np-open .player { visibility: hidden; }
 }
 
 @media (max-width: 1000px) {
-  .topnav { display: none; }
   .mix-cols, .profile-cols, .studio-cols { grid-template-columns: minmax(0, 1fr); }
   .mix-side, .profile-cols > aside, .studio-cols > aside { margin-top: 0; }
   .landing-hero { grid-template-columns: minmax(0, 1fr); min-height: 0; }
@@ -990,7 +989,7 @@ details.more .frows { margin-top: 8px; }
 .live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--live); margin-right: 8px; vertical-align: 0.1em; animation: blink 1.4s infinite; flex: none; }
 .btn .live-dot { margin-right: 2px; }
 .small-title { font-size: 19px; margin: 0; }
-.toast.has-action { pointer-events: auto; }
+.toast.has-action.show { pointer-events: auto; }
 .toast-action { margin-left: 10px; color: var(--bg); text-decoration: underline; font-weight: 800; }
 
 /* home stories row */
@@ -1254,3 +1253,20 @@ body[data-route="live"] .site-footer { display: none; }
 .filters .city-pick { min-width: 280px; }
 .private-tag { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-family: var(--body); font-size: 12px; font-weight: 700; letter-spacing: 0; background: var(--surface-3); color: var(--text-2); vertical-align: middle; }
 .who-going .private-tag { margin: 4px 0 0; }
+
+/* Navigation must never disappear: the top menu compacts until the phone tab bar takes over at 760px. */
+@media (max-width: 1180px) {
+  .topbar-inner { gap: 16px; }
+  .top-search { display: none; }
+  .top-search-btn { display: inline-grid; margin-left: auto; }
+  .topnav a { padding: 7px 11px; }
+}
+@media (max-width: 900px) {
+  .topnav { gap: 0; }
+  .topnav a { padding: 6px 9px; font-size: 14px; }
+  #nav-library { display: none; }
+  .logo { font-size: 21px; }
+}
+@media (max-width: 760px) {
+  .topnav { display: none; }
+}
