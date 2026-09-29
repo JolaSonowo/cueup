@@ -120,7 +120,6 @@ export function renderChrome() {
            ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a><a role="menuitem" href="/studio/live">${icon('camera')}Go live</a>` : ''}
            <a role="menuitem" href="/library">${icon('library')}Library</a>
            <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
-           <button role="menuitem" data-theme-toggle>${icon(Theme.resolved() === 'light' ? 'moon' : 'sun')}${Theme.resolved() === 'light' ? 'Dark mode' : 'Light mode'}</button>
            <button role="menuitem" data-logout>${icon('logout')}Log out</button>
          </div>
        </div>`
@@ -187,7 +186,7 @@ async function toggleRsvp(id) {
   try {
     const r = await api(`/api/events/${id}/rsvp`, { method: on ? 'POST' : 'DELETE' });
     for (const el of $$(`strong[data-going="${CSS.escape(id)}"]`)) el.textContent = `${fmtCount(r.going)} going`;
-    toast(on ? 'You’re going. We’ve let your friends know.' : 'Removed from your plans');
+    toast(on ? (session.me.privateGoing ? 'You’re going. Kept private, so only you can see it.' : 'You’re going. We’ve let your friends know.') : 'Removed from your plans');
   } catch (err) {
     on ? session.going.delete(id) : session.going.add(id);
     paintRsvp(id, !on);
@@ -280,7 +279,7 @@ onLiveMessage(m => {
 
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href]');
-  const act = e.target.closest('[data-theme-toggle],[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
+  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
 
   if (!e.target.closest('.menu-wrap')) closeMenu();
 
@@ -312,7 +311,6 @@ document.addEventListener('click', e => {
     if ('modalClose' in d) { closeModal(); return; }
     if ('queueJump' in d || 'queueRemove' in d || 'queueClear' in d) { e.stopPropagation(); queueAction(d); return; }
     if ('queueOpen' in d) { toggleQueue(true); return; }
-    if ('themeToggle' in d) { Theme.toggle(); closeMenu(); return; }
     if ('menu' in d) { const m = $('#menu'); m.hidden = !m.hidden; act.setAttribute('aria-expanded', String(!m.hidden)); return; }
     if (d.href) { go(d.href); return; }
   }
@@ -365,13 +363,6 @@ document.addEventListener('keydown', e => {
 window.cueup = { go, renderChrome, refreshMarks: markCurrent };
 
 for (const i of $$('i[data-icon]')) i.outerHTML = icon(i.dataset.icon);
-function paintThemeBtn(t = Theme.resolved()) {
-  const b = $('#theme-btn');
-  b.innerHTML = icon(t === 'light' ? 'moon' : 'sun');
-  b.setAttribute('aria-label', t === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
-}
-$('#theme-btn').addEventListener('click', () => Theme.toggle());
-Theme.onThemeChange(t => { paintThemeBtn(t); renderChrome(); });
 Theme.apply();
 initPlayer();
 renderFooter();

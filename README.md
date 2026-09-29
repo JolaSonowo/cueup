@@ -23,7 +23,7 @@ Built for an international club audience: **Tech House, House, Melodic House & T
 
 ## Light and dark mode
 
-The sun/moon button in the top bar switches between light and dark. **Settings → Appearance** also offers **Auto**, which follows the device. The choice is saved per browser and applied before the page paints, so there's no flash. Now Playing and live video stay dark in both modes. Colours are tokens at the top of `public/css/app.css`: the dark set on `:root`, the light set on `:root[data-theme="light"]`.
+Chosen in one place only: **Settings → Appearance** (**Auto**, Dark or Light). The default is **Auto**, which follows the device, so visitors who aren't signed in get their system setting. The choice is saved per browser and applied before the page paints, so there's no flash. Now Playing and live video stay dark in both modes. Colours are tokens at the top of `public/css/app.css`: the dark set on `:root`, the light set on `:root[data-theme="light"]`.
 
 ## What’s where
 
@@ -61,6 +61,11 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 - "Listening now" uses a heartbeat sent while you play. Demo listeners get a simulated "now playing" so the feature isn't empty.
 - **Live streaming** is real: the DJ’s browser captures camera and audio. They can pick their mixer or audio interface, and echo cancelling, noise suppression and auto gain are turned off so the music isn’t mangled. It streams to each viewer over WebRTC, with the server relaying signalling, chat and hearts over Server-Sent Events. Demo DJs are simulated: one of their mixes plays from a shared start time, so everyone hears the same moment, with some simulated crowd chat.
 - Maps use Leaflet with OpenStreetMap tiles (darkened in CSS) and the leaflet.heat plugin, loaded only when a map is shown. OpenStreetMap’s free tiles are fine for testing; switch to a keyed tile provider (MapTiler, Stadia, Mapbox) before launch.
+
+## Cities & privacy
+
+- **Cities** are chosen with a type-to-search box instead of a long list. Typing “nash” suggests Nashville, “sao” finds São Paulo, and “mexico” lists every Mexican city. It covers 135 major cities, and “Use my location” picks the nearest one.
+- **Private plans:** **Settings → Privacy → Keep the events I’m going to private**. Friends then won’t see you among the people going to an event, on your profile, or on their Friends page. You still count towards the total, and you still see your own plans.
 
 ## Company & legal pages
 

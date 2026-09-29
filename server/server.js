@@ -161,7 +161,7 @@ function meFull(u) {
   return {
     ...miniUser(u), email: u.email, genres: u.genres, onboarded: !!u.onboarded,
     dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable } : null,
-    following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId), demo: !!u.demo,
+    following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId), privateGoing: !!u.privateGoing, demo: !!u.demo,
   };
 }
 
@@ -211,8 +211,10 @@ function eventCtx(me, cityId) {
   };
 }
 
+const showsGoing = u => u && !u.privateGoing;
+
 function pubEvent(e, x, { full = false } = {}) {
-  const friendsGoing = db.rsvps.filter(r => r.eventId === e.id && x.friends.has(r.userId)).map(r => userById(r.userId)).filter(Boolean).slice(0, 5).map(miniUser);
+  const friendsGoing = db.rsvps.filter(r => r.eventId === e.id && x.friends.has(r.userId)).map(r => userById(r.userId)).filter(showsGoing).slice(0, 5).map(miniUser);
   const host = userById(e.hostId);
   return {
     id: e.id, title: e.title, date: e.date, time: e.time, venue: e.venue, city: e.city, lat: e.lat, lng: e.lng, genre: e.genre,
@@ -418,6 +420,7 @@ route('PATCH', '/api/me', async ({ req, me }) => {
     if (me.dj && !me.dj.genres.length) me.dj.genres = me.genres.slice(0, 4);
   }
   if ('onboarded' in b) me.onboarded = !!b.onboarded;
+  if ('privateGoing' in b) me.privateGoing = !!b.privateGoing;
   if (b.becomeDj && !me.dj) me.dj = { bio: '', genres: me.genres.slice(0, 3), bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } };
   if (b.dj && me.dj) {
     const d = b.dj;
@@ -475,7 +478,7 @@ route('GET', '/api/events/:id', ({ params, me }) => {
   return {
     event: pubEvent(e, x, { full: true }),
     lineup: e.lineup.map(userById).filter(u => u?.dj).map(u => pubDj(u, c, me)),
-    goingSample: db.rsvps.filter(r => r.eventId === e.id).slice(-8).map(r => userById(r.userId)).filter(Boolean).map(miniUser),
+    goingSample: db.rsvps.filter(r => r.eventId === e.id).map(r => userById(r.userId)).filter(showsGoing).slice(-8).map(miniUser),
     more: db.events.filter(o => o.id !== e.id && o.date >= todayStr() && distanceKm(e, o) < 150).map(o => pubEvent(o, x)).sort(byDateTime).slice(0, 4),
     own: me?.id === e.hostId,
   };
@@ -535,7 +538,7 @@ route('GET', '/api/friends', ({ me }) => {
   return {
     count: friendIds.size,
     listening: friendActivity(me, c),
-    goingOut: db.events.filter(e => e.date >= t && db.rsvps.some(r => r.eventId === e.id && friendIds.has(r.userId))).map(e => pubEvent(e, x)).sort(byDateTime).slice(0, 12),
+    goingOut: db.events.filter(e => e.date >= t && db.rsvps.some(r => r.eventId === e.id && friendIds.has(r.userId) && showsGoing(userById(r.userId)))).map(e => pubEvent(e, x)).sort(byDateTime).slice(0, 12),
     hearting: Object.entries(friendLikes).sort((a, b) => b[1].length - a[1].length).slice(0, 14)
       .map(([id]) => mixById(id)).filter(m => m && isLive(m))
       .map(m => ({ ...pubMix(m, c), friends: friendLikes[m.id].slice(0, 3).map(id => miniUser(userById(id))) })),
@@ -702,7 +705,7 @@ route('GET', '/api/users/:handle', ({ params, me }) => {
     followingDjs: followingUsers.filter(x => x.dj).slice(0, 20).map(x => pubDj(x, c, me)),
     friends: followingUsers.filter(x => !x.dj).slice(0, 20).map(miniUser),
     events: db.events.filter(e => e.date >= todayStr() && e.lineup.includes(u.id)).sort(byDateTime).map(e => pubEvent(e, eventCtx(me))),
-    goingTo: db.rsvps.filter(r => r.userId === u.id).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 8).map(e => pubEvent(e, eventCtx(me))),
+    goingTo: (u.privateGoing && !own ? [] : db.rsvps.filter(r => r.userId === u.id)).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 8).map(e => pubEvent(e, eventCtx(me))),
   };
 });
 

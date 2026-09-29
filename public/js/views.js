@@ -27,7 +27,70 @@ export function mixRows(list, { owner = false } = {}) {
     </div>`).join('')}</div>`;
 }
 
-const cityOptions = sel => CITIES.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}, ${esc(c.country)}</option>`).join('');
+/* City picker: type to search instead of scrolling a long list. The chosen city id lives in a hidden
+   input (so forms and change listeners work as before); the text box shows "City, Country". */
+const cityLabel = id => (CITY_INDEX[id] ? `${CITY_INDEX[id].name}, ${CITY_INDEX[id].country}` : '');
+const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const cityPicker = (value, { id = '', name = 'city', label = 'City' } = {}) => `<div class="city-combo">
+    <input type="text" class="combo-input" role="combobox" aria-label="${label}" aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Start typing a city…" value="${esc(cityLabel(value))}">
+    <input type="hidden" ${id ? `id="${id}"` : ''} name="${name}" value="${esc(value || '')}">
+    <ul class="combo-list" role="listbox" hidden></ul>
+  </div>`;
+
+function searchCities(q) {
+  q = fold(q.trim());
+  if (!q) return [];
+  const score = c => {
+    const n = fold(c.name), k = fold(c.country);
+    if (n.startsWith(q)) return 0;
+    if (n.split(/[\s-]+/).some(w => w.startsWith(q))) return 1;
+    if (k.startsWith(q)) return 2;
+    if (n.includes(q)) return 3;
+    return -1;
+  };
+  return CITIES.map(c => [c, score(c)]).filter(x => x[1] >= 0).sort((a, b) => a[1] - b[1] || a[0].name.localeCompare(b[0].name)).slice(0, 6).map(x => x[0]);
+}
+
+function setComboCity(combo, id) {
+  const hidden = combo.querySelector('input[type=hidden]');
+  combo.querySelector('.combo-input').value = cityLabel(id);
+  if (hidden.value === id) return;
+  hidden.value = id;
+  hidden.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function bindCityCombos(root) {
+  for (const combo of $$('.city-combo', root)) {
+    const input = $('.combo-input', combo), list = $('.combo-list', combo), hidden = combo.querySelector('input[type=hidden]');
+    let items = [], active = -1;
+    const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); active = -1; };
+    const paint = () => {
+      const q = fold(input.value.trim());
+      list.innerHTML = items.length
+        ? items.map((c, i) => {
+          const n = c.name, at = fold(n).indexOf(q);
+          const hl = at >= 0 && q ? `${esc(n.slice(0, at))}<b>${esc(n.slice(at, at + q.length))}</b>${esc(n.slice(at + q.length))}` : esc(n);
+          return `<li role="option" id="opt-${c.id}" data-city="${c.id}" aria-selected="${i === active}" class="${i === active ? 'on' : ''}">${icon('pin')}<span>${hl}</span><small>${esc(c.country)}</small></li>`;
+        }).join('')
+        : '<li class="combo-empty">No matching cities. Try another spelling or a nearby city.</li>';
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+      input.setAttribute('aria-activedescendant', active >= 0 ? `opt-${items[active].id}` : '');
+    };
+    const pickCity = id => { setComboCity(combo, id); close(); };
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('input', () => { items = searchCities(input.value); active = items.length ? 0 : -1; input.value.trim() ? paint() : close(); });
+    input.addEventListener('keydown', e => {
+      if (list.hidden && e.key !== 'Escape') return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (items.length) { active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; paint(); } }
+      else if (e.key === 'Enter') { e.preventDefault(); if (active >= 0) pickCity(items[active].id); }
+      else if (e.key === 'Escape') { input.value = cityLabel(hidden.value); close(); }
+    });
+    // mousedown so the choice lands before the input loses focus.
+    list.addEventListener('mousedown', e => { const li = e.target.closest('[data-city]'); if (li) { e.preventDefault(); pickCity(li.dataset.city); } });
+    input.addEventListener('blur', () => { input.value = cityLabel(hidden.value); close(); });
+  }
+}
 const genreChips = (selected, max) => `<div class="chips" data-max="${max}">${GENRES.map(g => `<button type="button" class="chip ${selected.includes(g.id) ? 'on' : ''}" data-chip="${g.id}" aria-pressed="${selected.includes(g.id)}">${esc(g.name)}</button>`).join('')}</div>`;
 const chipValues = root => $$('.chip.on', root).map(c => c.dataset.chip);
 
@@ -44,14 +107,16 @@ function bindChips(root) {
 }
 
 function bindLocate(root) {
+  bindCityCombos(root);
   for (const b of $$('[data-locate]', root)) b.addEventListener('click', () => {
     const sel = $(b.dataset.locate, root);
     if (!navigator.geolocation) return toast('Location isn’t available in this browser');
     b.disabled = true;
     navigator.geolocation.getCurrentPosition(p => {
       const c = nearestCity(p.coords.latitude, p.coords.longitude);
-      sel.value = c.id;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const combo = sel.closest('.city-combo');
+      if (combo) setComboCity(combo, c.id);
+      else { sel.value = c.id; sel.dispatchEvent(new Event('change', { bubbles: true })); }
       toast(`Nearest city: ${c.name}`);
       b.disabled = false;
     }, () => { toast('Couldn’t get your location'); b.disabled = false; }, { timeout: 8000 });
@@ -368,7 +433,7 @@ export async function viewProfile({ handle }) {
     title: `${u.name} · Cueup`,
     html: `${head}
       ${listening}
-      ${r.goingTo.length ? `<section class="section"><h2 class="sec-title">Going to</h2><div class="egrid">${r.goingTo.map(eventCard).join('')}</div></section>` : ''}
+      ${r.goingTo.length ? `<section class="section"><h2 class="sec-title">Going to${u.own && session.me?.privateGoing ? ' <span class="private-tag">Only you can see this</span>' : ''}</h2><div class="egrid">${r.goingTo.map(eventCard).join('')}</div></section>` : ''}
       ${mixRail('Recently played', r.recent)}
       ${r.hearted.length ? `<section class="section"><h2 class="sec-title">Hearted mixes</h2>${mixGrid(r.hearted)}</section>` : ''}
       ${rail('DJs they follow', r.followingDjs.map(djCard).join(''))}
@@ -431,7 +496,7 @@ export async function viewEvents({ query }) {
         </div>
       </header>
       <div class="filters">
-        <div class="city-pick"><select id="ev-city" aria-label="City">${cityOptions(r.city)}</select><button class="icon-btn sm" data-locate="#ev-city" aria-label="Use my location" title="Use my location">${icon('pin')}</button></div>
+        <div class="city-pick">${cityPicker(r.city, { id: 'ev-city' })}<button class="icon-btn sm" data-locate="#ev-city" aria-label="Use my location" title="Use my location">${icon('pin')}</button></div>
         <div class="chips small-chips">${WHEN.map(([k, l]) => `<a class="chip ${when === k ? 'on' : ''}" href="${link({ when: k })}">${l}</a>`).join('')}</div>
         <select id="ev-genre" aria-label="Genre"><option value="">All genres</option>${GENRES.map(g => `<option value="${g.id}" ${genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
       </div>
@@ -514,7 +579,7 @@ export async function viewEvent({ id }) {
           <section class="section"><h2 class="sec-title">Who’s going</h2>
             <div class="who-going">
               <span class="stack-av">${(e.friendsGoing.length ? e.friendsGoing : r.goingSample).slice(0, 6).map(u => avatar(u, 'md')).join('')}</span>
-              <div><strong data-going="${e.id}">${fmtCount(e.going)} going</strong><div class="dim small">${e.friendsGoing.length ? `including ${e.friendsGoing.map(u => esc(u.name)).join(', ')}` : 'Be the first of your friends'}</div></div>
+              <div><strong data-going="${e.id}">${fmtCount(e.going)} going</strong>${session.me?.privateGoing ? '<div class="private-tag">Your going is private</div>' : ''}<div class="dim small">${e.friendsGoing.length ? `including ${e.friendsGoing.map(u => esc(u.name)).join(', ')}` : 'Be the first of your friends'}</div></div>
             </div>
           </section>
           ${e.description ? `<section class="section"><h2 class="sec-title">About</h2><p class="prewrap lead">${esc(e.description)}</p></section>` : ''}
@@ -644,7 +709,7 @@ export async function viewJoin({ query }) {
           <label class="field"><span>Name</span><input name="name" autocomplete="name" maxlength="40" required></label>
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
-          <label class="field"><span>City</span><div class="with-btn"><select name="city" id="join-city">${cityOptions('london')}</select><button type="button" class="btn sm" data-locate="#join-city">${icon('pin')}Locate</button></div><small class="dim">So we can show you events nearby.</small></label>
+          <div class="field"><span>City</span><div class="with-btn">${cityPicker('london', { id: 'join-city' })}<button type="button" class="btn sm" data-locate="#join-city">${icon('pin')}Locate</button></div><small class="dim">So we can show you events nearby.</small></div>
           <p class="form-error" hidden></p>
           <button class="btn primary wide lg" type="submit">Create account</button>
         </form>
@@ -755,16 +820,20 @@ export async function viewSettings() {
         <section class="form-card">
           <h2>Profile</h2>
           <label class="field"><span>Name</span><input name="name" value="${esc(me.name)}" maxlength="40" required></label>
-          <label class="field"><span>City</span><div class="with-btn"><select name="city" id="set-city">${cityOptions(me.city)}</select><button type="button" class="btn sm" data-locate="#set-city">${icon('pin')}Locate</button></div></label>
+          <div class="field"><span>City</span><div class="with-btn">${cityPicker(me.city, { id: 'set-city' })}<button type="button" class="btn sm" data-locate="#set-city">${icon('pin')}Locate</button></div></div>
           <div class="field"><span>Genres you like</span>${genreChips(me.genres, 8)}</div>
           <p class="form-error" hidden></p>
           <button class="btn primary" type="submit">Save changes</button>
         </section>
       </form>
       <section class="form-card narrow">
+        <h2>Privacy</h2>
+        <label class="toggle"><input type="checkbox" id="private-going" ${me.privateGoing ? 'checked' : ''}><span class="toggle-ui"></span><span><b>Keep the events I’m going to private</b><br><span class="dim small">Friends won’t see you under “going” or on your profile. You’ll still see your own plans, and you’ll still count towards the total.</span></span></label>
+      </section>
+      <section class="form-card narrow">
         <h2>Appearance</h2>
         <div class="seg theme-seg" role="radiogroup" aria-label="Theme">
-          ${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light'], ['auto', 'settings', 'Auto']].map(([k, ic, l]) => `<button type="button" role="radio" aria-checked="${Theme.getPref() === k}" class="${Theme.getPref() === k ? 'on' : ''}" data-theme-pref="${k}">${icon(ic)}${l}</button>`).join('')}
+          ${[['auto', 'settings', 'Auto'], ['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) => `<button type="button" role="radio" aria-checked="${Theme.getPref() === k}" class="${Theme.getPref() === k ? 'on' : ''}" data-theme-pref="${k}">${icon(ic)}${l}</button>`).join('')}
         </div>
         <p class="dim small">Auto follows your device’s setting.</p>
       </section>
@@ -781,6 +850,13 @@ export async function viewSettings() {
     after(root) {
       bindChips(root);
       bindLocate(root);
+      $('#private-going', root).addEventListener('change', async e => {
+        try {
+          const { user } = await api('/api/me', { method: 'PATCH', body: { privateGoing: e.target.checked } });
+          setMe(user);
+          toast(user.privateGoing ? 'Your plans are now private' : 'Friends can see your plans again');
+        } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+      });
       root.addEventListener('click', e => {
         const b = e.target.closest('[data-theme-pref]');
         if (!b) return;
@@ -881,7 +957,7 @@ export async function viewEventForm({ id }) {
           </div>
           <div class="field-row">
             <label class="field"><span>Venue</span><input name="venue" value="${esc(e.venue)}" maxlength="80" required placeholder="Venue name"></label>
-            <label class="field"><span>City</span><select name="city">${cityOptions(e.city)}</select></label>
+            <div class="field"><span>City</span>${cityPicker(e.city)}</div>
           </div>
           <div class="field-row">
             <label class="field"><span>Genre</span><select name="genre" required><option value="">Choose</option>${GENRES.map(g => `<option value="${g.id}" ${e.genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
@@ -894,6 +970,7 @@ export async function viewEventForm({ id }) {
         <div class="cta-row"><button class="btn primary lg" type="submit">${id ? 'Save changes' : 'Post event'}</button>${id ? `<button class="btn danger lg" type="button" id="ev-delete">${icon('trash')}Cancel event</button>` : ''}</div>
       </form>`,
     after(root) {
+      bindCityCombos(root);
       const form = $('#evf', root);
       form.addEventListener('submit', async ev => {
         ev.preventDefault();
