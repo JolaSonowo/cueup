@@ -290,3 +290,26 @@ export function requireAuth(reason) {
     </div></div>`);
   return false;
 }
+
+/* ---------- charts ---------- */
+
+const moveBadge = m => (m === 'new' ? '<span class="move new">New</span>'
+  : m > 0 ? `<span class="move up" title="Up ${m} from last week">▲${m}</span>`
+  : m < 0 ? `<span class="move down" title="Down ${-m} from last week">▼${-m}</span>`
+  : '<span class="move same" title="Same as last week">–</span>');
+
+export function chartList(top) {
+  if (!top.length) return '<p class="dim">No DJs in this chart yet.</p>';
+  return `<ol class="chart">${top.map(x => `<li class="chart-row" data-mix-id="${x.topMix.id}">
+    <span class="chart-rank">${x.rank}</span>
+    ${moveBadge(x.move)}
+    <a href="/u/${esc(x.dj.handle)}" class="chart-av">${avatar(x.dj, 'md')}</a>
+    <div class="chart-main">
+      <a class="strong ellipsis" href="/u/${esc(x.dj.handle)}">${esc(x.dj.name)}</a>
+      <div class="dim small ellipsis">${esc(cityName(x.dj.city))} · <a href="/mix/${x.topMix.id}">${esc(x.topMix.title)}</a></div>
+    </div>
+    <span class="chart-stat dim small">${fmtCount(x.dj.followers)} followers</span>
+    <button class="mini-play" data-play="${x.topMix.id}" aria-label="Play ${esc(x.topMix.title)}">${icon('play')}</button>
+    ${followBtn(x.dj, 'sm')}
+  </li>`).join('')}</ol>`;
+}

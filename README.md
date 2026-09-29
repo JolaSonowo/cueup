@@ -19,9 +19,10 @@ On the landing page, **Try the demo** signs you in as a listener, Ayo from Londo
 
 ## What’s where
 
-- **Home**: short on purpose. Pick up where you left off, Picked for you, New from DJs you follow, what’s on near you this week, and genres.
-- **Explore**: genres, trending, fresh drops, hot in your city, DJs to follow.
-- **Live**: a vertical, swipeable feed of DJs streaming right now (↑/↓ on a keyboard). Each one has live chat, hearts (tap Love or double-tap), a viewer count and a follow button. **For you** and **Following** tabs. When a DJ you follow goes live you get an alert, the Live tab shows a red dot, and they appear in the **Live now** row at the top of Home.
+- **Home**: short on purpose. **Your plans** (the next events you said you’re going to, only when you have some), pick up where you left off, Picked for you, New from DJs you follow, what’s on near you, and genres.
+- **Explore**: genres, DJs near you, **Top DJs this week** (a top 5 per genre, switchable with tabs), then trending, fresh drops and hot in your city.
+- **Genre pages** open with that genre’s **Top 5 DJs this week**. The chart score for each DJ covers the last 7 days of activity on their mixes in that genre: plays ×2, hearts ×3, comments ×2 and new followers ×4, plus a smaller boost from their mixes’ overall popularity that fades over about a month. ▲/▼ shows movement against the week before, and **New** marks DJs who weren’t in last week’s chart.
+- **Live**: a vertical, swipeable feed of DJs streaming right now (↑/↓ on a keyboard). Each one has live chat, hearts (tap Love or double-tap), a viewer count and a follow button. **For you** and **Following** tabs. When a DJ you follow goes live you get an alert, the Live tab shows a red dot, and they appear first in the Live feed.
 - **Events**: parties and DJ sets near you, as a **list** (grouped by day) or a **heatmap** (brighter areas have more people going). Filter by city, date and genre. Tap **I’m going** to save one, and add it to your calendar.
 - **Friends**: who’s listening right now, where friends are going out, what they’re hearting, and people you might know.
 - **Library** (in the menu): hearted mixes, who you follow, and history.

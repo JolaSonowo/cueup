@@ -287,6 +287,7 @@ function homeFor(me) {
     picked: live.map(m => ({ m, s: score(m) })).sort((a, b) => b.s - a.s).slice(0, 12).map(v => pubMix(v.m, c)),
     following: live.filter(m => following.has(m.djId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12).map(m => pubMix(m, c)),
     events: (near.length ? near : soon.sort((a, b) => a.km - b.km)).slice(0, 3),
+    plans: db.rsvps.filter(r => r.userId === me.id).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 3).map(e => pubEvent(e, x)),
   };
 }
 
@@ -769,6 +770,49 @@ route('GET', '/api/studio', ({ me }) => {
     recentComments: db.comments.filter(x => mine.some(m => m.id === x.mixId)).sort((a, b) => b.at - a.at).slice(0, 8)
       .map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }), mixTitle: mixById(x.mixId).title })),
   };
+});
+
+/* ---------- charts: top DJs per genre ----------
+   Rolling 7-day score from activity on the DJ's mixes in that genre, plus a smaller, decaying
+   boost from how popular those mixes are overall. Movement compares against the week before. */
+
+const WEEK = 7 * DAY;
+
+function chartScores(genre, end) {
+  const start = end - WEEK;
+  const inWindow = at => at > start && at <= end;
+  const scores = [];
+  for (const d of db.users) {
+    if (!d.dj) continue;
+    const mixes = db.mixes.filter(m => m.djId === d.id && m.genre === genre && isLive(m) && m.createdAt <= end);
+    if (!mixes.length) continue;
+    const ids = new Set(mixes.map(m => m.id));
+    const plays = db.plays.filter(p => ids.has(p.mixId) && inWindow(p.at)).length;
+    const hearts = db.likes.filter(l => ids.has(l.mixId) && inWindow(l.at)).length;
+    const comments = db.comments.filter(c => ids.has(c.mixId) && inWindow(c.at)).length;
+    const followers = db.follows.filter(f => f.to === d.id && inWindow(f.at)).length;
+    const base = mixes.reduce((s, m) => s + (m.plays / 10000) * Math.exp(-(end - m.createdAt) / (30 * DAY)), 0);
+    scores.push({ d, mixes, score: base + plays * 2 + hearts * 3 + comments * 2 + followers * 4, week: { plays, hearts, followers } });
+  }
+  return scores.sort((a, b) => b.score - a.score);
+}
+
+function chartFor(genre, me, c = counts()) {
+  const t = now();
+  const current = chartScores(genre, t);
+  const prevRank = new Map(chartScores(genre, t - WEEK).map((x, i) => [x.d.id, i + 1]));
+  return current.slice(0, 5).map((x, i) => {
+    const top = [...x.mixes].sort((a, b) => b.plays - a.plays)[0];
+    const was = prevRank.get(x.d.id);
+    return { rank: i + 1, move: was ? was - (i + 1) : 'new', dj: pubDj(x.d, c, me), topMix: pubMix(top, c), week: x.week };
+  });
+}
+
+route('GET', '/api/charts', ({ url, me }) => {
+  const c = counts();
+  const g = url.searchParams.get('genre');
+  if (g) return { genre: GENRE_INDEX[g] ? g : fail(404, 'Genre not found'), top: chartFor(g, me, c) };
+  return { charts: Object.fromEntries(GENRES.map(x => [x.id, chartFor(x.id, me, c)])) };
 });
 
 /* ---------- live ----------

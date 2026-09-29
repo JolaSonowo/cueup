@@ -1084,3 +1084,40 @@ body[data-route="live"] #view { max-width: none; padding: 0; }
   .ltop { top: 62px; }
   .fheart { right: 74px; }
 }
+
+/* ---------- charts ---------- */
+.chart-tabs { margin: 0 0 14px; }
+.chart { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.chart-row { display: grid; grid-template-columns: 34px 40px auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); }
+.chart-row:first-child { background: linear-gradient(100deg, rgba(200, 247, 61, 0.12), var(--surface) 55%); border-color: rgba(200, 247, 61, 0.25); }
+.chart-rank { font-family: var(--display); font-weight: 800; font-size: 28px; letter-spacing: -0.04em; text-align: center; color: var(--text-2); }
+.chart-row:first-child .chart-rank { color: var(--lime); }
+.chart-main { min-width: 0; }
+.chart-main a:hover { text-decoration: underline; }
+.move { font-size: 11px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
+.move.up { color: var(--lime); }
+.move.down { color: var(--coral); }
+.move.same { color: var(--text-3); }
+.move.new { padding: 2px 6px; border-radius: 6px; background: rgba(139, 123, 255, 0.18); color: var(--violet); }
+.chart-row.is-current .chart-main .strong { color: var(--lime); }
+.chart-more { display: inline-block; margin-top: 10px; }
+
+/* ---------- home: your plans ---------- */
+.plans { margin: 6px 0 4px; }
+.plans-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-family: var(--body); font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); margin-bottom: 10px; }
+.plans-title .i { width: 17px; height: 17px; color: var(--lime); }
+.plans-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.plan { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--lime); transition: border-color 0.15s, transform 0.15s; }
+.plan:hover { transform: translateY(-2px); border-color: var(--line-2); border-left-color: var(--lime); }
+.plan-when { font-size: 12px; font-weight: 800; color: var(--lime); text-transform: uppercase; letter-spacing: 0.05em; }
+.plan strong { font-family: var(--display); font-size: 17px; }
+
+@media (max-width: 760px) {
+  .chart-row { grid-template-columns: 26px minmax(0, 1fr) auto; grid-template-areas: "rank main play" "move main play"; gap: 2px 12px; padding: 10px 12px; }
+  .chart-rank { grid-area: rank; font-size: 22px; }
+  .move { grid-area: move; }
+  .chart-av, .chart-stat, .chart-row .follow { display: none; }
+  .chart-main { grid-area: main; }
+  .chart-row .mini-play { grid-area: play; }
+  .plans-row { grid-template-columns: minmax(0, 1fr); }
+}

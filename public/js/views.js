@@ -4,7 +4,7 @@ import { api, session, setMe, uploadFile } from './api.js';
 import { remember, continueList, player, currentTime } from './player.js';
 import {
   $, $$, esc, icon, cover, avatar, wave, fmtTime, fmtDur, fmtCount, timeAgo, cityName, genreName,
-  userLink, likeBtn, followBtn, mixCard, djCard, personCard, friendRow, eventCard, eventRow, rsvpBtn, whenLabel, genreTile, rail, emptyState, toast,
+  userLink, likeBtn, followBtn, mixCard, djCard, personCard, friendRow, eventCard, eventRow, rsvpBtn, whenLabel, genreTile, rail, emptyState, toast, chartList,
 } from './ui.js';
 
 const hour = new Date().getHours();
@@ -67,13 +67,6 @@ const liveCard = l => `<a class="lcard" href="/live/${esc(l.id)}">
     <span class="lcard-bottom">${avatar(l.dj, 'sm')}<span><strong>${esc(l.dj.name)}</strong><small>${esc(l.title)}</small></span></span>
   </a>`;
 
-// Circles along the top of home, like stories. Followed DJs first with a ring.
-const liveStrip = (lives, following) => lives.length ? `<section class="live-strip-wrap">
-    <div class="sec-row"><h2 class="sec-title small-title"><span class="live-dot"></span>Live now</h2><a class="see-all" href="/live">Watch</a></div>
-    <div class="live-strip">${lives.slice(0, 12).map(l => `<a class="lstory ${following.includes(l.id) ? 'fol' : ''}" href="/live/${esc(l.id)}">
-      <span class="lstory-av">${avatar(l.dj, 'lg')}<span class="lstory-tag">LIVE</span></span><span class="lstory-name">${esc(l.dj.name)}</span></a>`).join('')}</div>
-  </section>` : '';
-
 export async function viewLanding() {
   const [ex, lv] = await Promise.all([api('/api/explore'), api('/api/live')]);
   remember(ex.trending);
@@ -114,7 +107,7 @@ export async function viewLanding() {
 // Kept deliberately short: carry on, something new, what's on, and a way to browse.
 export async function viewHome() {
   const me = session.me;
-  const [h, lv] = await Promise.all([api('/api/home'), api('/api/live').catch(() => ({ lives: [], following: [] }))]);
+  const h = await api('/api/home');
   const cont = continueList();
   remember(cont);
   remember(h.picked);
@@ -126,7 +119,7 @@ export async function viewHome() {
         <div><div class="eyebrow">${greeting()}</div><h1>Hey ${esc(firstName(me.name))}.</h1></div>
         <a class="loc-chip" href="/settings" title="Change city">${icon('pin')}${esc(city)}</a>
       </header>
-      ${liveStrip(lv.lives, lv.following)}
+      ${h.plans.length ? `<section class="plans"><h2 class="plans-title">${icon('calendar')}Your plans</h2><div class="plans-row">${h.plans.map(e => `<a class="plan" href="/event/${e.id}"><span class="plan-when">${esc(whenLabel(e))}</span><strong>${esc(e.title)}</strong><span class="dim small">${esc(e.venue)}${e.friendsGoing.length ? ` · ${esc(e.friendsGoing[0].name)}${e.friendsGoing.length > 1 ? ` +${e.friendsGoing.length - 1}` : ''} going` : ''}</span></a>`).join('')}</div></section>` : ''}
       ${cont.length ? rail('Pick up where you left off', cont.map(mixCard).join('')) : ''}
       ${mixRail('Picked for you', h.picked, { sub: 'Based on the genres and mixes you like' })}
       ${h.following.length ? mixRail('New from DJs you follow', h.following, { link: '/library?tab=following' })
@@ -142,24 +135,45 @@ export async function viewHome() {
 /* ---------- explore & genre ---------- */
 
 export async function viewExplore() {
-  const ex = await api('/api/explore');
+  const [ex, ch] = await Promise.all([api('/api/explore'), api('/api/charts')]);
   const city = ex.city ? cityName(ex.city) : '';
+  for (const list of Object.values(ch.charts)) remember(list.map(x => x.topMix));
+  const first = GENRES.find(g => ch.charts[g.id]?.length)?.id;
   return {
     title: 'Explore · Cueup',
     html: `<header class="page-head"><h1>Explore</h1><p class="dim">Every scene, one place.</p></header>
       <div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div>
+      ${rail(ex.djsNear.length ? `DJs from around ${esc(city)}` : 'DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''))}
+      <section class="section charts">
+        <div class="sec-row"><div><h2 class="sec-title">Top DJs this week</h2><p class="dim small">Ranked by plays, hearts, comments and new followers in the last 7 days.</p></div></div>
+        <div class="chips small-chips chart-tabs" role="tablist">${GENRES.filter(g => ch.charts[g.id]?.length).map(g => `<button class="chip ${g.id === first ? 'on' : ''}" role="tab" aria-selected="${g.id === first}" data-chart="${g.id}">${esc(g.name)}</button>`).join('')}</div>
+        <div id="chart-body">${first ? chartList(ch.charts[first]) : ''}</div>
+        <a class="see-all chart-more" id="chart-more" href="/genre/${first}">See all ${esc(GENRE_INDEX[first]?.name || '')}</a>
+      </section>
       ${mixRail('Trending now', ex.trending)}
       ${mixRail('Fresh drops', ex.fresh)}
       ${ex.local.length ? mixRail(`Hot in ${esc(city)}`, ex.local, { sub: 'Mixes from DJs near you' }) : ''}
-      ${rail(ex.djsNear.length ? `DJs from around ${esc(city)}` : 'DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''))}
       <section class="nudge big">${icon('calendar')}<div><strong>Want to hear it live?</strong><p class="dim small">${ex.upcoming} parties and events coming up.</p></div><a class="btn primary sm" href="/events">See events</a></section>`,
+    after(root) {
+      root.querySelector('.chart-tabs')?.addEventListener('click', e => {
+        const b = e.target.closest('[data-chart]');
+        if (!b) return;
+        for (const c of $$('[data-chart]', root)) { c.classList.toggle('on', c === b); c.setAttribute('aria-selected', c === b); }
+        $('#chart-body', root).innerHTML = chartList(ch.charts[b.dataset.chart]);
+        const more = $('#chart-more', root);
+        more.href = `/genre/${b.dataset.chart}`;
+        more.textContent = `See all ${GENRE_INDEX[b.dataset.chart].name}`;
+        window.cueup.refreshMarks();
+      });
+    },
   };
 }
 
 export async function viewGenre({ id, query }) {
   const g = GENRE_INDEX[id];
   if (!g) return viewNotFound();
-  const r = await api(`/api/genre/${id}`);
+  const [r, ch] = await Promise.all([api(`/api/genre/${id}`), api(`/api/charts?genre=${id}`)]);
+  remember(ch.top.map(x => x.topMix));
   const sort = query.get('sort') === 'new' ? 'new' : 'popular';
   const mixes = [...r.mixes].sort((a, b) => (sort === 'new' ? b.createdAt - a.createdAt : b.plays - a.plays));
   remember(mixes);
@@ -170,6 +184,7 @@ export async function viewGenre({ id, query }) {
         <span class="pill">Genre</span><h1>${esc(g.name)}</h1><p>${esc(g.blurb)}</p>
         <div class="cta-row"><button class="btn primary" data-play-all="${mixes.map(m => m.id)}">${icon('play')}Play all</button><button class="btn glass" data-play-all="${mixes.map(m => m.id)}" data-shuffle>${icon('shuffle')}Shuffle</button></div>
       </header>
+      ${ch.top.length ? `<section class="section charts"><div class="sec-row"><div><h2 class="sec-title">Top ${ch.top.length} ${esc(g.name)} DJs this week</h2><p class="dim small">Updated continuously from the last 7 days of plays, hearts and follows.</p></div></div>${chartList(ch.top)}</section>` : ''}
       <section class="section"><div class="sec-row"><h2 class="sec-title">${mixes.length} mixes</h2>
         <div class="seg"><a href="/genre/${id}" class="${sort === 'popular' ? 'on' : ''}">Popular</a><a href="/genre/${id}?sort=new" class="${sort === 'new' ? 'on' : ''}">Newest</a></div></div>
         ${mixGrid(mixes)}</section>
