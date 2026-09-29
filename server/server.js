@@ -771,6 +771,194 @@ route('GET', '/api/studio', ({ me }) => {
   };
 });
 
+/* ---------- live ----------
+   Real lives: a DJ broadcasts from their browser (camera + mixer audio) and each viewer gets a direct
+   WebRTC connection to them. This server only relays connection details, chat and hearts over
+   Server-Sent Events. It suits small audiences; big streams need a media server (see README).
+   Demo lives: a few seeded DJs are always "on air", playing one of their mixes from a shared start time. */
+
+const STREAMING = Symbol('streaming');
+const clients = new Map(); // clientId -> { res, userId, room }
+const lives = new Map();   // liveId -> real live session
+const rooms = new Map();   // liveId -> { viewers: Set<clientId>, chat: [] }
+const LIVE_TITLES = ['Sunday session', 'Warm-up set', 'Late night selections', 'Live from the studio', 'Bedroom set', 'Friday pre-drinks mix', 'Vinyl only tonight', 'Taking requests'];
+const DEMO_SLOT = 30 * 60e3;
+
+const room = id => { if (!rooms.has(id)) rooms.set(id, { viewers: new Set(), chat: [] }); return rooms.get(id); };
+function push(cid, msg) {
+  const c = clients.get(cid);
+  if (c) c.res.write(`data: ${JSON.stringify(msg)}\n\n`);
+}
+function pushRoom(id, msg, except) {
+  const r = rooms.get(id);
+  if (!r) return;
+  for (const cid of r.viewers) if (cid !== except) push(cid, msg);
+  const l = lives.get(id);
+  if (l && l.broadcaster !== except) push(l.broadcaster, msg);
+}
+
+function demoLives() {
+  const slot = Math.floor(now() / DEMO_SLOT);
+  const r = rng('live:' + slot);
+  const eligible = db.users.filter(u => u.dj && u.demo && !u.demoLogin && liveMixes().some(m => m.djId === u.id));
+  // Always keep one of the demo listener's followed DJs on air so "Following" has someone.
+  const regulars = ['lagoon-kid', 'umoya-sound', 'eko-groove', 'nightbus', 'soweto-sessions'].map(userByHandle).filter(Boolean);
+  const chosen = new Set([regulars[slot % regulars.length]]);
+  while (chosen.size < 5 && chosen.size < eligible.length) chosen.add(pick(r, eligible));
+  return [...chosen].map(dj => {
+    const mix = pick(r, liveMixes().filter(m => m.djId === dj.id));
+    return {
+      id: `demo-${slot}-${dj.handle}`, djId: dj.id, demo: true, mixId: mix.id, genre: mix.genre,
+      title: pick(r, LIVE_TITLES), startedAt: slot * DEMO_SLOT - Math.floor(r() * 25 * 60e3),
+      baseViewers: 40 + Math.floor(r() * 1400),
+    };
+  });
+}
+
+function allLives() { return [...lives.values(), ...demoLives()]; }
+function findLive(id) { return lives.get(id) || demoLives().find(l => l.id === id) || null; }
+
+function pubLive(l, c, me) {
+  const dj = userById(l.djId);
+  const drift = l.demo ? Math.round(Math.sin(now() / 60e3 + l.baseViewers) * l.baseViewers * 0.05) : 0;
+  return {
+    id: l.id, title: l.title, genre: l.genre, startedAt: l.startedAt, demo: !!l.demo, video: l.demo ? false : !!l.video,
+    viewers: (l.baseViewers || 0) + drift + (rooms.get(l.id)?.viewers.size || 0),
+    dj: dj ? pubDj(dj, c, me) : null,
+    mix: l.mixId ? pubMix(mixById(l.mixId), c) : null,
+  };
+}
+
+function leaveRoom(cid) {
+  const c = clients.get(cid);
+  if (!c?.room) return;
+  const id = c.room;
+  c.room = null;
+  const r = rooms.get(id);
+  if (!r) return;
+  r.viewers.delete(cid);
+  const l = lives.get(id);
+  if (l) push(l.broadcaster, { type: 'viewer-left', viewer: cid });
+  pushRoom(id, { type: 'viewers', liveId: id, count: pubLive(findLive(id) || l || { id }, counts()).viewers });
+  if (!r.viewers.size && !lives.has(id)) rooms.delete(id);
+}
+
+function endLive(id) {
+  const l = lives.get(id);
+  if (!l) return;
+  pushRoom(id, { type: 'ended', liveId: id }, l.broadcaster);
+  lives.delete(id);
+  for (const cid of rooms.get(id)?.viewers || []) { const c = clients.get(cid); if (c) c.room = null; }
+  rooms.delete(id);
+}
+
+function dropClient(cid) {
+  leaveRoom(cid);
+  for (const l of lives.values()) if (l.broadcaster === cid) endLive(l.id);
+  clients.delete(cid);
+}
+
+const validCid = cid => (typeof cid === 'string' && /^[\w-]{8,64}$/.test(cid) && clients.has(cid) ? cid : fail(400, 'Live connection lost. Refresh the page.'));
+
+route('GET', '/api/live', ({ me }) => {
+  const c = counts();
+  const following = followingSet(me);
+  const list = allLives().map(l => pubLive(l, c, me)).filter(l => l.dj)
+    .sort((a, b) => following.has(b.dj.id) - following.has(a.dj.id) || b.viewers - a.viewers);
+  return { lives: list, following: list.filter(l => following.has(l.dj.id)).map(l => l.id) };
+});
+
+route('GET', '/api/live/stream', ({ req, res, url, me }) => {
+  const cid = url.searchParams.get('clientId');
+  if (typeof cid !== 'string' || !/^[\w-]{8,64}$/.test(cid)) fail(400, 'Bad client id');
+  if (clients.has(cid)) dropClient(cid);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write('retry: 3000\n\n');
+  clients.set(cid, { res, userId: me?.id || null, room: null });
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  req.on('close', () => { clearInterval(ping); if (clients.get(cid)?.res === res) dropClient(cid); });
+  return STREAMING;
+});
+
+route('POST', '/api/live/start', async ({ req, me }) => {
+  requireDj(me);
+  const b = await readJson(req);
+  const cid = validCid(b.clientId);
+  for (const l of lives.values()) if (l.djId === me.id) endLive(l.id);
+  const l = {
+    id: newId(), djId: me.id, broadcaster: cid, title: str(b.title, 80) || 'Live now', genre: GENRE_INDEX[b.genre] ? b.genre : me.dj.genres[0] || 'house',
+    video: !!b.video, startedAt: now(),
+  };
+  lives.set(l.id, l);
+  room(l.id);
+  const c = counts();
+  const out = pubLive(l, c);
+  // Tell followers who are online right now.
+  const fans = new Set(db.follows.filter(f => f.to === me.id).map(f => f.from));
+  for (const [id, cl] of clients) if (cl.userId && fans.has(cl.userId)) push(id, { type: 'following-live', live: out });
+  return { live: out };
+});
+
+route('POST', '/api/live/:id/end', ({ params, me }) => {
+  const l = lives.get(params.id) || fail(404, 'Live not found');
+  if (l.djId !== requireDj(me).id) fail(403, 'Not your live');
+  endLive(l.id);
+  return { ok: true };
+});
+
+route('POST', '/api/live/:id/join', async ({ req, params, me }) => {
+  const b = await readJson(req);
+  const cid = validCid(b.clientId);
+  const l = findLive(params.id) || fail(404, 'This live has ended');
+  leaveRoom(cid);
+  const r = room(l.id);
+  r.viewers.add(cid);
+  clients.get(cid).room = l.id;
+  const out = pubLive(l, counts(), me);
+  if (!l.demo) push(l.broadcaster, { type: 'viewer-joined', viewer: cid });
+  pushRoom(l.id, { type: 'viewers', liveId: l.id, count: out.viewers }, cid);
+  return { live: out, chat: r.chat.slice(-30) };
+});
+
+route('POST', '/api/live/:id/leave', async ({ req }) => {
+  const b = await readJson(req);
+  if (clients.has(b.clientId)) leaveRoom(b.clientId);
+  return { ok: true };
+});
+
+route('POST', '/api/live/:id/chat', async ({ req, params, me }) => {
+  requireUser(me);
+  const b = await readJson(req);
+  validCid(b.clientId);
+  const l = findLive(params.id) || fail(404, 'This live has ended');
+  const msg = { id: newId(), user: miniUser(me), text: str(b.text, 200, 1), at: now() };
+  const r = room(l.id);
+  r.chat.push(msg);
+  if (r.chat.length > 60) r.chat.shift();
+  pushRoom(l.id, { type: 'chat', liveId: l.id, msg });
+  return { ok: true };
+});
+
+route('POST', '/api/live/:id/heart', async ({ req, params }) => {
+  const b = await readJson(req);
+  validCid(b.clientId);
+  const l = findLive(params.id) || fail(404, 'This live has ended');
+  pushRoom(l.id, { type: 'heart', liveId: l.id }, b.clientId);
+  return { ok: true };
+});
+
+// Relay WebRTC offers/answers/candidates, only between a live's broadcaster and its viewers.
+route('POST', '/api/live/signal', async ({ req }) => {
+  const b = await readJson(req, 64 * 1024);
+  const from = validCid(b.clientId);
+  const to = validCid(b.to);
+  const ok = [...lives.values()].some(l =>
+    (l.broadcaster === from && rooms.get(l.id)?.viewers.has(to)) || (l.broadcaster === to && rooms.get(l.id)?.viewers.has(from)));
+  if (!ok) fail(403, 'Not connected to this live');
+  push(to, { type: 'signal', from, data: b.data });
+  return { ok: true };
+});
+
 /* ---------- static files ---------- */
 
 function sendFile(req, res, file, cache) {
@@ -821,7 +1009,7 @@ const server = http.createServer(async (req, res) => {
     if (!r) fail(404, 'Not found');
     const params = url.pathname.match(r.re).groups || {};
     const out = await r.handler({ req, res, url, params, me: sessionUser(req) });
-    send(res, 200, out);
+    if (out !== STREAMING) send(res, 200, out);
   } catch (err) {
     if (!(err instanceof HttpError)) console.error(err);
     if (!res.headersSent) send(res, err.status || 500, { error: err instanceof HttpError ? err.message : 'Something went wrong' });

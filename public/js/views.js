@@ -61,42 +61,51 @@ const formError = (form, msg) => { const el = $('.form-error', form); el.textCon
 
 /* ---------- landing ---------- */
 
+const liveCard = l => `<a class="lcard" href="/live/${esc(l.id)}">
+    ${l.mix ? cover(l.mix) : '<div class="art gen" style="--c1:#c8f73d;--c2:#7b6bff;--c3:#101014"></div>'}
+    <span class="lcard-top"><span class="live-pill"><i></i>Live</span><span class="lviewers">${icon('user')}${fmtCount(l.viewers)}</span></span>
+    <span class="lcard-bottom">${avatar(l.dj, 'sm')}<span><strong>${esc(l.dj.name)}</strong><small>${esc(l.title)}</small></span></span>
+  </a>`;
+
+// Circles along the top of home, like stories. Followed DJs first with a ring.
+const liveStrip = (lives, following) => lives.length ? `<section class="live-strip-wrap">
+    <div class="sec-row"><h2 class="sec-title small-title"><span class="live-dot"></span>Live now</h2><a class="see-all" href="/live">Watch</a></div>
+    <div class="live-strip">${lives.slice(0, 12).map(l => `<a class="lstory ${following.includes(l.id) ? 'fol' : ''}" href="/live/${esc(l.id)}">
+      <span class="lstory-av">${avatar(l.dj, 'lg')}<span class="lstory-tag">LIVE</span></span><span class="lstory-name">${esc(l.dj.name)}</span></a>`).join('')}</div>
+  </section>` : '';
+
 export async function viewLanding() {
-  const ex = await api('/api/explore');
+  const [ex, lv] = await Promise.all([api('/api/explore'), api('/api/live')]);
   remember(ex.trending);
   const t = ex.trending;
   const heroCards = t.slice(0, 3).map((m, i) => `<div class="hero-card c${i}" data-href="/mix/${m.id}">${cover(m)}<div class="hero-card-meta"><strong>${esc(m.title)}</strong><span>${esc(m.dj.name)}</span></div></div>`).join('');
   return {
-    title: 'Cueup: DJ mixes and parties near you',
+    title: 'Cueup: DJ mixes, live DJ sets and parties',
     html: `<section class="landing-hero">
         <div class="lh-copy">
-          <span class="pill">${icon('spark')} Free to listen</span>
+          <span class="pill">${icon('disc')} The home of DJ mixes</span>
           <h1>Cue up<br>your <em>night.</em></h1>
-          <p class="lede">Hour-long DJ mixes from every scene, and the parties happening near you. Press play, then go out.</p>
+          <p class="lede">Full DJ sets from every scene, DJs streaming live, and the parties they’re playing next.</p>
           <div class="cta-row">
             <a class="btn primary lg" href="/join">Start listening free</a>
-            <a class="btn lg" href="/explore">Browse mixes</a>
+            <a class="btn lg" href="/live"><span class="live-dot"></span>Watch DJs live</a>
           </div>
           ${session.demo ? `<p class="demo-line">Just looking? <button class="link" data-demo="listener">Try the demo</button>, no sign-up needed.</p>` : ''}
         </div>
         <div class="lh-visual" aria-hidden="true">
           <div class="orbit"></div>
           ${heroCards}
-          <div class="float-card fc-near">${icon('calendar')}<div><strong>${ex.upcoming} parties</strong> coming up<br><span class="dim small">find one near you</span></div></div>
+          <div class="float-card fc-near"><span class="live-dot"></span><div><strong>${lv.lives.length} DJs live</strong> right now<br><span class="dim small">${esc(lv.lives[0]?.dj.name || '')} and more</span></div></div>
         </div>
       </section>
-      <section class="pillars">
-        <div class="pillar"><span class="pillar-icon">${icon('headphones')}</span><h3>Just press play</h3><p>Full DJ sets in every genre. Skip to any track in the tracklist, and pick up where you left off.</p></div>
-        <div class="pillar"><span class="pillar-icon">${icon('calendar')}</span><h3>Find a party</h3><p>See what’s on near you on a map or a list, and who’s playing.</p></div>
-        <div class="pillar"><span class="pillar-icon">${icon('users')}</span><h3>Bring your friends</h3><p>Follow friends to see what they’re playing and where they’re going out.</p></div>
-      </section>
+      <section class="section"><h2 class="sec-title">Pick a sound</h2><div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div></section>
       ${mixRail('Popular right now', t.slice(0, 12))}
-      <section class="section"><h2 class="sec-title">Pick a sound</h2><div class="gtiles">${GENRES.map(g => genreTile(g)).join('')}</div></section>
+      ${lv.lives.length ? rail('<span class="live-dot"></span>Live now', lv.lives.map(liveCard).join(''), { link: '/live', sub: 'DJs streaming right now. Jump in and say hi.' }) : ''}
       <section class="dj-strip">
-        <div><strong>Are you a DJ?</strong><p class="dim">Upload your mixes, post your events and grow a following on Cueup.</p></div>
+        <div><strong>Are you a DJ?</strong><p class="dim">Upload your mixes, go live and post your events on Cueup.</p></div>
         <div class="cta-row"><a class="btn sm" href="/join?dj=1">Join as a DJ</a>${session.demo ? '<button class="btn ghost sm" data-demo="dj">See the DJ demo</button>' : ''}</div>
       </section>
-      <footer class="site-foot"><div class="logo small"><span class="logo-mark"></span>cueup</div><p class="dim small">All DJs, mixes and events in this demo are fictional.</p></footer>`,
+      <footer class="site-foot"><div class="logo small"><span class="logo-mark"></span>cueup</div><p class="dim small">All DJs, mixes, live streams and events in this demo are fictional.</p></footer>`,
   };
 }
 
@@ -105,7 +114,7 @@ export async function viewLanding() {
 // Kept deliberately short: carry on, something new, what's on, and a way to browse.
 export async function viewHome() {
   const me = session.me;
-  const h = await api('/api/home');
+  const [h, lv] = await Promise.all([api('/api/home'), api('/api/live').catch(() => ({ lives: [], following: [] }))]);
   const cont = continueList();
   remember(cont);
   remember(h.picked);
@@ -117,6 +126,7 @@ export async function viewHome() {
         <div><div class="eyebrow">${greeting()}</div><h1>Hey ${esc(firstName(me.name))}.</h1></div>
         <a class="loc-chip" href="/settings" title="Change city">${icon('pin')}${esc(city)}</a>
       </header>
+      ${liveStrip(lv.lives, lv.following)}
       ${cont.length ? rail('Pick up where you left off', cont.map(mixCard).join('')) : ''}
       ${mixRail('Picked for you', h.picked, { sub: 'Based on the genres and mixes you like' })}
       ${h.following.length ? mixRail('New from DJs you follow', h.following, { link: '/library?tab=following' })
@@ -762,7 +772,7 @@ export async function viewStudio() {
   return {
     title: 'Studio · Cueup',
     html: `<header class="page-head row"><div><div class="eyebrow">Studio</div><h1>${esc(session.me.name)}</h1></div>
-        <div class="cta-row"><a class="btn" href="/studio/event/new">${icon('calendar')}Post an event</a><a class="btn primary" href="/studio/upload">${icon('upload')}Upload a mix</a></div></header>
+        <div class="cta-row"><a class="btn" href="/studio/event/new">${icon('calendar')}Post an event</a><a class="btn" href="/studio/upload">${icon('upload')}Upload a mix</a><a class="btn primary" href="/studio/live"><span class="live-dot"></span>Go live</a></div></header>
       <div class="stats">
         <div class="stat"><span>${icon('plays')}Plays</span><b>${fmtCount(s.plays)}</b></div>
         <div class="stat"><span>${icon('heart')}Hearts</span><b>${fmtCount(s.likes)}</b></div>

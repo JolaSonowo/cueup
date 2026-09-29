@@ -1,6 +1,6 @@
 # Cueup
 
-A social streaming app for DJ mixes. Listeners follow DJs, heart and comment on mixes, see what friends are playing live, and find DJs and parties near them. DJs upload mixes with tracklists, build a following, list upcoming sets and take bookings.
+The home of DJ mixes. Stream full DJ sets, watch DJs live (TikTok-style), follow the DJs you love, and find the parties they’re playing next. DJs upload mixes, go live from their own setup, and post events.
 
 ## Run it
 
@@ -21,12 +21,13 @@ On the landing page, **Try the demo** signs you in as a listener, Ayo from Londo
 
 - **Home**: short on purpose. Pick up where you left off, Picked for you, New from DJs you follow, what’s on near you this week, and genres.
 - **Explore**: genres, trending, fresh drops, hot in your city, DJs to follow.
+- **Live**: a vertical, swipeable feed of DJs streaming right now (↑/↓ on a keyboard). Each one has live chat, hearts (tap Love or double-tap), a viewer count and a follow button. **For you** and **Following** tabs. When a DJ you follow goes live you get an alert, the Live tab shows a red dot, and they appear in the **Live now** row at the top of Home.
 - **Events**: parties and DJ sets near you, as a **list** (grouped by day) or a **heatmap** (brighter areas have more people going). Filter by city, date and genre. Tap **I’m going** to save one, and add it to your calendar.
 - **Friends**: who’s listening right now, where friends are going out, what they’re hearting, and people you might know.
 - **Library** (in the menu): hearted mixes, who you follow, and history.
 - **Mix pages**: tracklist you can jump around, and timestamped comments that appear on the waveform and pop up in Now Playing.
 
-DJ features stay out of the way for listeners. The only entry points are a small “Are you a DJ?” strip at the bottom of the landing page (`/join?dj=1`) and **Become a DJ** in Settings. DJs get a **Studio** to upload mixes, post events, and edit their profile (bio, genres, links and an optional booking contact).
+DJ features stay out of the way for listeners. The only entry points are a small “Are you a DJ?” strip at the bottom of the landing page (`/join?dj=1`) and **Become a DJ** in Settings. DJs get a **Studio** to upload mixes, **go live**, post events, and edit their profile (bio, genres, links and an optional booking contact).
 
 **Keyboard:** Space play/pause · ←/→ seek 15s · Shift+←/→ previous/next track · L heart · M mute · F Now Playing · / search · Esc close
 
@@ -49,6 +50,7 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 - Accounts use scrypt-hashed passwords and HTTP-only session cookies. Write requests need a custom header, which blocks cross-site form posts.
 - Demo mixes have no audio files. The browser generates each one live in its genre's style, following its tracklist. Uploaded mixes play the real file, with seeking.
 - "Listening now" uses a heartbeat sent while you play. Demo listeners get a simulated "now playing" so the feature isn't empty.
+- **Live streaming** is real: the DJ’s browser captures camera and audio. They can pick their mixer or audio interface, and echo cancelling, noise suppression and auto gain are turned off so the music isn’t mangled. It streams to each viewer over WebRTC, with the server relaying signalling, chat and hearts over Server-Sent Events. Demo DJs are simulated: one of their mixes plays from a shared start time, so everyone hears the same moment, with some simulated crowd chat.
 - Maps use Leaflet with OpenStreetMap tiles (darkened in CSS) and the leaflet.heat plugin, loaded only when a map is shown. OpenStreetMap’s free tiles are fine for testing; switch to a keyed tile provider (MapTiler, Stadia, Mapbox) before launch.
 
 ## Before this goes public
@@ -58,6 +60,7 @@ This is a working prototype, not production infrastructure. To launch it you'd n
 - **A real database and file storage** (for example Postgres plus S3 or R2) in place of the JSON file and local folder.
 - **Email verification, password reset, reporting and moderation for comments**, and rate limiting.
 - **HTTPS**, and the `Secure` flag on the session cookie.
+- **A media server for Live.** Direct browser-to-browser streaming is fine for testing and small audiences. For real traffic, route streams through a service like LiveKit, Mux, Cloudflare Stream or Agora, and add a TURN server so viewers on strict networks can connect. You’d also want live moderation (reporting, muting chat, blocking) and recording/replays.
 - **Ticketing**, if you want to sell tickets rather than link out to them.
 - **A trademark check on the name "Cueup"** before you commit to it.
 

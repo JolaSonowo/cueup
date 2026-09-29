@@ -6,6 +6,8 @@ import {
   markCurrent, queueAction, toggleQueue, openNowPlaying, closeNowPlaying, nowPlayingOpen, pause,
 } from './player.js';
 import * as V from './views.js';
+import { viewLive, viewGoLive } from './views-live.js';
+import { connect as connectLive, reconnect as reconnectLive, onLiveMessage } from './live.js';
 
 /* ---------- routing ---------- */
 
@@ -15,6 +17,9 @@ const guestOnly = view => args => (session.me ? { redirect: '/' } : view(args));
 const ROUTES = [
   [/^\/$/, () => (!session.me ? V.viewLanding() : session.me.onboarded ? V.viewHome() : { redirect: '/welcome' })],
   [/^\/explore$/, V.viewExplore],
+  [/^\/live$/, viewLive],
+  [/^\/live\/([^/]+)$/, a => viewLive({ ...a, id: decodeURIComponent(a.m[1]) })],
+  [/^\/studio\/live$/, needUser(viewGoLive)],
   [/^\/events$/, V.viewEvents],
   [/^\/event\/([^/]+)$/, a => V.viewEvent({ ...a, id: decodeURIComponent(a.m[1]) })],
   [/^\/friends$/, V.viewFriends],
@@ -84,14 +89,17 @@ window.addEventListener('popstate', render);
 
 function setActiveNav(path) {
   const first = path === '/' ? 'home' : path.split('/')[1];
+  if (first === 'studio' && path === '/studio/live') { for (const a of $$('[data-nav]')) a.classList.remove('active'); return; }
   const key = { event: 'events', genre: 'explore' }[first] || first;
   for (const a of $$('[data-nav]')) a.classList.toggle('active', a.dataset.nav === key);
 }
 
 /* ---------- chrome ---------- */
 
+let chromeUser;
 export function renderChrome() {
   const me = session.me;
+  if ((me?.id || null) !== chromeUser) { if (chromeUser !== undefined) { reconnectLive(); refreshLiveDot(); } chromeUser = me?.id || null; }
   document.body.classList.toggle('signed-in', !!me);
   $('#nav-library').hidden = !me;
   $('#top-actions').innerHTML = me
@@ -101,16 +109,13 @@ export function renderChrome() {
          <div class="menu" id="menu" role="menu" hidden>
            <div class="menu-head">${avatar(me, 'md')}<div><strong>${esc(me.name)}</strong><div class="dim small">@${esc(me.handle)}${me.dj ? ' · DJ' : ''}</div></div></div>
            <a role="menuitem" href="/u/${esc(me.handle)}">${icon('user')}Your profile</a>
-           ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a>` : ''}
+           ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a><a role="menuitem" href="/studio/live">${icon('camera')}Go live</a>` : ''}
            <a role="menuitem" href="/library">${icon('library')}Library</a>
            <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
            <button role="menuitem" data-logout>${icon('logout')}Log out</button>
          </div>
        </div>`
     : `<a class="btn ghost sm" href="/login">Log in</a><a class="btn primary sm" href="/join">Join free</a>`;
-  $('#tab-me').href = me ? `/u/${me.handle}` : '/login';
-  $('#tab-me').dataset.nav = me ? 'u' : 'login';
-  $('#tab-me span').textContent = me ? 'You' : 'Log in';
 }
 
 function closeMenu() {
@@ -226,6 +231,20 @@ async function becomeDj() {
   } catch (err) { toast(err.message); }
 }
 
+/* ---------- live alerts ---------- */
+
+async function refreshLiveDot() {
+  try {
+    const r = await api('/api/live');
+    for (const a of $$('[data-nav="live"]')) a.classList.toggle('has-live', r.following.length > 0);
+  } catch { /* offline */ }
+}
+onLiveMessage(m => {
+  if (m.type !== 'following-live') return;
+  toast(`${m.live.dj.name} just went live`, { href: `/live/${m.live.id}`, label: 'Watch' });
+  for (const a of $$('[data-nav="live"]')) a.classList.add('has-live');
+});
+
 /* ---------- global events ---------- */
 
 document.addEventListener('click', e => {
@@ -318,3 +337,6 @@ initPlayer();
 try { await refreshMe(); } catch { /* offline: render as a guest */ }
 renderChrome();
 render();
+connectLive();
+refreshLiveDot();
+setInterval(refreshLiveDot, 120000);

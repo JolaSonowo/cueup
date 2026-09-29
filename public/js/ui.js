@@ -251,12 +251,13 @@ export const emptyState = (title, text, action = '') => `<div class="empty"><div
 /* ---------- toast & modal ---------- */
 
 let toastTimer;
-export function toast(msg) {
+export function toast(msg, action) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.innerHTML = esc(msg) + (action ? ` <a class="toast-action" href="${esc(action.href)}">${esc(action.label)}</a>` : '');
+  el.classList.toggle('has-action', !!action);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), action ? 6000 : 2600);
 }
 
 export function openModal(html, { onClose } = {}) {
