@@ -91,7 +91,7 @@ export async function viewLanding() {
           <div class="float-card fc-near"><span class="live-dot"></span><div><strong>${lv.lives.length} DJs live</strong> right now<br><span class="dim small">${esc(lv.lives[0]?.dj.name || '')} and more</span></div></div>
         </div>
       </section>
-      <section class="section"><h2 class="sec-title">Pick a sound</h2><div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div></section>
+      <section class="section"><div class="sec-row"><h2 class="sec-title">Pick a sound</h2><a class="see-all" href="/genres">All genres</a></div><div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div></section>
       ${mixRail('Popular right now', t.slice(0, 12))}
       ${lv.lives.length ? rail('<span class="live-dot"></span>Live now', lv.lives.map(liveCard).join(''), { link: '/live', sub: 'DJs streaming right now. Jump in and say hi.' }) : ''}
       <section class="dj-strip">
@@ -128,7 +128,7 @@ export async function viewHome() {
         <div class="sec-row"><h2 class="sec-title">What’s on near ${esc(city)}</h2><a class="see-all" href="/events">All events</a></div>
         ${h.events.length ? `<div class="egrid">${h.events.map(eventCard).join('')}</div>` : '<p class="dim">Nothing announced nearby yet.</p>'}
       </section>
-      <section class="section"><h2 class="sec-title">Browse by genre</h2><div class="gtiles compact">${GENRES.map(g => genreTile(g)).join('')}</div></section>`,
+      <section class="section"><div class="sec-row"><h2 class="sec-title">Browse by genre</h2><a class="see-all" href="/genres">All genres</a></div><div class="gtiles compact">${GENRES.map(g => genreTile(g)).join('')}</div></section>`,
   };
 }
 
@@ -142,14 +142,14 @@ export async function viewExplore() {
   return {
     title: 'Explore · Cueup',
     html: `<header class="page-head"><h1>Explore</h1><p class="dim">Every scene, one place.</p></header>
-      <div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div>
-      ${rail(ex.djsNear.length ? `DJs from around ${esc(city)}` : 'DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''))}
-      <section class="section charts">
+      <section class="section charts first">
         <div class="sec-row"><div><h2 class="sec-title">Top DJs this week</h2><p class="dim small">Ranked by plays, hearts, comments and new followers in the last 7 days.</p></div></div>
         <div class="chips small-chips chart-tabs" role="tablist">${GENRES.filter(g => ch.charts[g.id]?.length).map(g => `<button class="chip ${g.id === first ? 'on' : ''}" role="tab" aria-selected="${g.id === first}" data-chart="${g.id}">${esc(g.name)}</button>`).join('')}</div>
         <div id="chart-body">${first ? chartList(ch.charts[first]) : ''}</div>
         <a class="see-all chart-more" id="chart-more" href="/genre/${first}">See all ${esc(GENRE_INDEX[first]?.name || '')}</a>
       </section>
+      ${rail('DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''), { sub: ex.djsNear.length ? `Starting with DJs around ${esc(city)}` : '' })}
+      ${rail('Music genres', GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join(''), { link: '/genres' })}
       ${mixRail('Trending now', ex.trending)}
       ${mixRail('Fresh drops', ex.fresh)}
       ${ex.local.length ? mixRail(`Hot in ${esc(city)}`, ex.local, { sub: 'Mixes from DJs near you' }) : ''}
@@ -166,6 +166,24 @@ export async function viewExplore() {
         window.cueup.refreshMarks();
       });
     },
+  };
+}
+
+export async function viewGenres() {
+  const [ex, ch] = await Promise.all([api('/api/explore'), api('/api/charts')]);
+  return {
+    title: 'Genres · Cueup',
+    html: `<header class="page-head"><div class="eyebrow"><a href="/explore">Explore</a></div><h1>Music genres</h1><p class="dim">Pick a sound. Each genre has its own mixes, top DJs and events.</p></header>
+      <div class="genre-cards">${GENRES.map(g => {
+        const a = mixArt({ id: 'genre-' + g.id, genre: g.id });
+        const top = ch.charts[g.id] || [];
+        const n = ex.genres.find(x => x.id === g.id)?.count || 0;
+        return `<a class="genre-card" href="/genre/${g.id}" style="--c1:${a.c1};--c2:${a.c2};--c3:${a.c3};--x:${a.x}%;--y:${a.y}%">
+          <div class="genre-card-top"><strong>${esc(g.name)}</strong><span>${n} mixes · ~${g.bpm} BPM</span></div>
+          <p>${esc(g.blurb)}</p>
+          ${top.length ? `<div class="genre-card-djs"><span class="stack-av">${top.slice(0, 4).map(x => avatar(x.dj, 'sm')).join('')}</span><span>Top this week: ${esc(top[0].dj.name)}${top.length > 1 ? ` and ${top.length - 1} more` : ''}</span></div>` : ''}
+        </a>`;
+      }).join('')}</div>`,
   };
 }
 

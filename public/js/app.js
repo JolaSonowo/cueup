@@ -25,6 +25,7 @@ const ROUTES = [
   [/^\/friends$/, V.viewFriends],
   [/^\/nearby$/, () => ({ redirect: '/events' })],
   [/^\/search$/, V.viewSearch],
+  [/^\/genres$/, V.viewGenres],
   [/^\/genre\/([\w-]+)$/, a => V.viewGenre({ ...a, id: a.m[1] })],
   [/^\/mix\/([^/]+)$/, a => V.viewMix({ ...a, id: decodeURIComponent(a.m[1]) })],
   [/^\/u\/([^/]+)$/, a => V.viewProfile({ ...a, handle: decodeURIComponent(a.m[1]) })],
@@ -90,7 +91,7 @@ window.addEventListener('popstate', render);
 function setActiveNav(path) {
   const first = path === '/' ? 'home' : path.split('/')[1];
   if (first === 'studio' && path === '/studio/live') { for (const a of $$('[data-nav]')) a.classList.remove('active'); return; }
-  const key = { event: 'events', genre: 'explore' }[first] || first;
+  const key = { event: 'events', genre: 'explore', genres: 'explore' }[first] || first;
   for (const a of $$('[data-nav]')) a.classList.toggle('active', a.dataset.nav === key);
 }
 
