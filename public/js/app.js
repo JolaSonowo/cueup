@@ -1,0 +1,287 @@
+/* Cueup: routing, app chrome and global interactions. */
+import { api, session, setMe, refreshMe } from './api.js';
+import { $, $$, icon, avatar, esc, toast, requireAuth, closeModal, fmtCount } from './ui.js';
+import {
+  initPlayer, player, playFrom, playList, playAt, playNext, cachedMix, toggle, seek, currentTime, nextTrack, prevTrack,
+  markCurrent, queueAction, toggleQueue, openNowPlaying, closeNowPlaying, nowPlayingOpen, pause,
+} from './player.js';
+import * as V from './views.js';
+
+/* ---------- routing ---------- */
+
+const needUser = view => args => (session.me ? view(args) : { redirect: '/login' });
+const guestOnly = view => args => (session.me ? { redirect: '/' } : view(args));
+
+const ROUTES = [
+  [/^\/$/, () => (!session.me ? V.viewLanding() : session.me.onboarded ? V.viewHome() : { redirect: '/welcome' })],
+  [/^\/explore$/, V.viewExplore],
+  [/^\/nearby$/, V.viewNearby],
+  [/^\/search$/, V.viewSearch],
+  [/^\/genre\/([\w-]+)$/, a => V.viewGenre({ ...a, id: a.m[1] })],
+  [/^\/mix\/([^/]+)$/, a => V.viewMix({ ...a, id: decodeURIComponent(a.m[1]) })],
+  [/^\/u\/([^/]+)$/, a => V.viewProfile({ ...a, handle: decodeURIComponent(a.m[1]) })],
+  [/^\/library$/, needUser(V.viewLibrary)],
+  [/^\/join$/, guestOnly(V.viewJoin)],
+  [/^\/login$/, guestOnly(V.viewLogin)],
+  [/^\/welcome$/, needUser(V.viewWelcome)],
+  [/^\/settings$/, needUser(V.viewSettings)],
+  [/^\/studio$/, needUser(V.viewStudio)],
+  [/^\/studio\/upload$/, needUser(V.viewUpload)],
+  [/^\/studio\/profile$/, needUser(V.viewDjProfile)],
+  [/^\/studio\/edit\/([^/]+)$/, needUser(a => V.viewEditMix({ ...a, id: decodeURIComponent(a.m[1]) }))],
+];
+
+const view = $('#view');
+let renderSeq = 0;
+
+export function go(href, { replace = false } = {}) {
+  const url = new URL(href, location.origin);
+  if (url.origin !== location.origin) { location.href = href; return; }
+  if (replace) history.replaceState(null, '', url.pathname + url.search + url.hash);
+  else history.pushState(null, '', url.pathname + url.search + url.hash);
+  render();
+}
+
+async function render() {
+  const seq = ++renderSeq;
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  const query = new URLSearchParams(location.search);
+  closeModal();
+  renderChrome();
+  if (nowPlayingOpen()) closeNowPlaying();
+  let found = null;
+  for (const [re, fn] of ROUTES) { const m = path.match(re); if (m) { found = [fn, m]; break; } }
+  view.setAttribute('aria-busy', 'true');
+  view.classList.add('loading');
+  let out;
+  try {
+    out = found ? await found[0]({ m: found[1], query }) : V.viewNotFound();
+  } catch (err) {
+    out = { title: 'Cueup', html: `<div class="empty"><h3>Something went wrong</h3><p>${esc(err.message)}</p><button class="btn primary" onclick="location.reload()">Try again</button></div>` };
+  }
+  if (seq !== renderSeq) return;
+  if (out.redirect) return go(out.redirect, { replace: true });
+  view.innerHTML = out.html;
+  view.classList.remove('loading');
+  view.removeAttribute('aria-busy');
+  document.title = out.title || 'Cueup';
+  document.body.dataset.route = path.split('/')[1] || 'home';
+  if (!location.hash) window.scrollTo(0, 0);
+  setActiveNav(path);
+  if (out.after) await out.after(view);
+  markCurrent();
+}
+
+window.addEventListener('popstate', render);
+
+function setActiveNav(path) {
+  const key = path === '/' ? 'home' : path.split('/')[1];
+  for (const a of $$('[data-nav]')) a.classList.toggle('active', a.dataset.nav === key);
+}
+
+/* ---------- chrome ---------- */
+
+export function renderChrome() {
+  const me = session.me;
+  document.body.classList.toggle('signed-in', !!me);
+  $('#nav-library').hidden = !me;
+  $('#top-actions').innerHTML = me
+    ? `${me.dj ? `<a class="btn primary sm hide-sm" href="/studio/upload">${icon('upload')}Upload</a>` : ''}
+       <div class="menu-wrap">
+         <button class="me-btn" data-menu aria-haspopup="true" aria-expanded="false" aria-label="Account menu">${avatar(me, 'sm')}</button>
+         <div class="menu" id="menu" role="menu" hidden>
+           <div class="menu-head">${avatar(me, 'md')}<div><strong>${esc(me.name)}</strong><div class="dim small">@${esc(me.handle)}${me.dj ? ' · DJ' : ''}</div></div></div>
+           <a role="menuitem" href="/u/${esc(me.handle)}">${icon('user')}Your profile</a>
+           ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a>` : `<button role="menuitem" data-become-dj>${icon('disc')}Become a DJ</button>`}
+           <a role="menuitem" href="/library">${icon('library')}Library</a>
+           <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
+           <button role="menuitem" data-logout>${icon('logout')}Log out</button>
+         </div>
+       </div>`
+    : `<a class="btn ghost sm" href="/login">Log in</a><a class="btn primary sm" href="/join">Join free</a>`;
+  $('#tab-me').href = me ? `/u/${me.handle}` : '/login';
+  $('#tab-me').dataset.nav = me ? 'u' : 'login';
+  $('#tab-me span').textContent = me ? 'You' : 'Log in';
+}
+
+function closeMenu() {
+  const m = $('#menu');
+  if (m) { m.hidden = true; $('[data-menu]')?.setAttribute('aria-expanded', 'false'); }
+}
+
+/* ---------- social actions ---------- */
+
+async function toggleLike(id) {
+  if (!requireAuth('Heart this mix')) return;
+  const on = !session.liked.has(id);
+  on ? session.liked.add(id) : session.liked.delete(id);
+  paintLikes(id, on);
+  try {
+    const r = await api(`/api/mixes/${id}/like`, { method: on ? 'POST' : 'DELETE' });
+    for (const el of $$(`[data-like-count="${CSS.escape(id)}"]`)) el.textContent = fmtCount(r.likes);
+    toast(on ? 'Added to your hearts' : 'Removed from your hearts');
+  } catch (err) {
+    on ? session.liked.delete(id) : session.liked.add(id);
+    paintLikes(id, !on);
+    toast(err.message);
+  }
+}
+function paintLikes(id, on) {
+  for (const b of $$(`[data-like="${CSS.escape(id)}"]`)) {
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    b.querySelector('svg').outerHTML = icon(on ? 'heartFill' : 'heart');
+  }
+}
+
+async function toggleFollow(handle, userId) {
+  if (!requireAuth('Follow DJs and friends')) return;
+  const on = !session.following.has(userId);
+  on ? session.following.add(userId) : session.following.delete(userId);
+  paintFollows(userId, on);
+  try {
+    await api(`/api/users/${encodeURIComponent(handle)}/follow`, { method: on ? 'POST' : 'DELETE' });
+    toast(on ? 'Following' : 'Unfollowed');
+  } catch (err) {
+    on ? session.following.delete(userId) : session.following.add(userId);
+    paintFollows(userId, !on);
+    toast(err.message);
+  }
+}
+function paintFollows(userId, on) {
+  for (const b of $$(`[data-user-id="${CSS.escape(userId)}"]`)) {
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    b.innerHTML = on ? icon('check') + 'Following' : icon('plus') + 'Follow';
+  }
+}
+
+async function share(path) {
+  const url = location.origin + path;
+  try {
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ url });
+    else { await navigator.clipboard.writeText(url); toast('Link copied'); }
+  } catch { /* cancelled */ }
+}
+
+async function demoLogin(as) {
+  try {
+    const { user } = await api('/api/demo-login', { method: 'POST', body: { as } });
+    setMe(user);
+    renderChrome();
+    closeModal();
+    toast(`Signed in as ${user.name} (demo)`);
+    go(as === 'dj' ? '/studio' : '/');
+  } catch (err) { toast(err.message); }
+}
+
+async function logout() {
+  if (player.engine?.playing) pause();
+  await api('/api/logout', { method: 'POST' }).catch(() => {});
+  setMe(null);
+  renderChrome();
+  go('/');
+}
+
+async function becomeDj() {
+  if (!requireAuth('Create your DJ profile')) return;
+  try {
+    const { user } = await api('/api/me', { method: 'PATCH', body: { becomeDj: true } });
+    setMe(user);
+    renderChrome();
+    toast('You’re a DJ on Cueup now. Set up your profile.');
+    go('/studio/profile');
+  } catch (err) { toast(err.message); }
+}
+
+/* ---------- global events ---------- */
+
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href]');
+  const act = e.target.closest('[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
+
+  if (!e.target.closest('.menu-wrap')) closeMenu();
+
+  // A link nested inside a clickable container wins; a button nested inside a link wins over the link.
+  if (act && !(a && act !== a && act.contains(a))) {
+    const d = act.dataset;
+    if (d.play) { e.preventDefault(); playFrom(d.play, act); return; }
+    if (d.playAll) {
+      let ids = d.playAll.split(',');
+      if ('shuffle' in d) ids = ids.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+      playList(ids.map(id => cachedMix(id) || { id }), 0);
+      return;
+    }
+    if (d.playNext) { const m = cachedMix(d.playNext); if (m) playNext(m); return; }
+    if (d.seek) { e.preventDefault(); playAt(d.seek, +d.t); return; }
+    if (d.like) { e.preventDefault(); toggleLike(d.like); return; }
+    if (d.follow) { e.preventDefault(); toggleFollow(d.follow, d.userId); return; }
+    if (d.share) { share(d.share); return; }
+    if (d.demo) { demoLogin(d.demo); return; }
+    if ('logout' in d) { logout(); return; }
+    if ('becomeDj' in d) { becomeDj(); return; }
+    if (d.deleteComment) {
+      if (!confirm('Delete this comment?')) return;
+      api(`/api/comments/${d.deleteComment}`, { method: 'DELETE' }).then(() => { act.closest('.comment')?.remove(); toast('Comment deleted'); }).catch(err => toast(err.message));
+      return;
+    }
+    if (d.scroll) { const row = act.closest('.rail').querySelector('.rail-row'); row.scrollBy({ left: +d.scroll * row.clientWidth * 0.85, behavior: 'smooth' }); return; }
+    if ('modalClose' in d) { closeModal(); return; }
+    if ('queueJump' in d || 'queueRemove' in d || 'queueClear' in d) { e.stopPropagation(); queueAction(d); return; }
+    if ('queueOpen' in d) { toggleQueue(true); return; }
+    if ('menu' in d) { const m = $('#menu'); m.hidden = !m.hidden; act.setAttribute('aria-expanded', String(!m.hidden)); return; }
+    if (d.href) { go(d.href); return; }
+  }
+
+  if (a && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+    const href = a.getAttribute('href');
+    if (!a.target && !a.hasAttribute('download') && href.startsWith('/') && !href.startsWith('/media/') && !href.startsWith('//')) {
+      e.preventDefault();
+      if (a.closest('#np')) closeNowPlaying();
+      if (a.closest('#menu')) closeMenu();
+      const url = new URL(href, location.origin);
+      if (url.pathname === location.pathname && url.search === location.search && url.hash) { document.querySelector(url.hash)?.scrollIntoView({ behavior: 'smooth' }); return; }
+      go(href);
+    }
+  }
+});
+
+// Tapping the mini player on phones opens Now Playing.
+$('#player').addEventListener('click', e => {
+  if (matchMedia('(max-width: 760px)').matches && !e.target.closest('button, a, .wave') && player.current) openNowPlaying();
+});
+
+// Top search: jump to the search page as you type.
+const topSearch = $('#top-search');
+topSearch.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); go(`/search?q=${encodeURIComponent(topSearch.value)}`); topSearch.value = ''; topSearch.blur(); }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if ($('#modal').classList.contains('open')) return closeModal();
+    if (!$('#menu')?.hidden) return closeMenu();
+    if (nowPlayingOpen()) return closeNowPlaying();
+    if ($('#queue').classList.contains('open')) return toggleQueue(false);
+  }
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  if (k === ' ' && player.current && !e.target.closest('button, a')) { e.preventDefault(); toggle(); }
+  else if (k === 'ArrowRight' && player.current) { e.preventDefault(); e.shiftKey ? nextTrack() : seek(currentTime() + 15); }
+  else if (k === 'ArrowLeft' && player.current) { e.preventDefault(); e.shiftKey ? prevTrack() : seek(currentTime() - 15); }
+  else if (k === 'l' && player.current) toggleLike(player.current.id);
+  else if (k === 'm') player.toggleMute?.();
+  else if (k === 'f' && player.current) nowPlayingOpen() ? closeNowPlaying() : openNowPlaying();
+  else if (k === '/') { e.preventDefault(); go('/search'); }
+});
+
+/* ---------- boot ---------- */
+
+window.cueup = { go, renderChrome, refreshMarks: markCurrent };
+
+for (const i of $$('i[data-icon]')) i.outerHTML = icon(i.dataset.icon);
+initPlayer();
+try { await refreshMe(); } catch { /* offline: render as a guest */ }
+renderChrome();
+render();

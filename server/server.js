@@ -1,0 +1,705 @@
+/* Cueup server: JSON API, audio/cover uploads, and the web app. No dependencies beyond Node itself.
+   Data lives in data/db.json and data/media/. Delete the data folder to reset to the demo world. */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { GENRES, GENRE_INDEX, CITY_INDEX, distanceKm, rng, pick } from '../public/js/shared.js';
+import { seed } from './seed.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC = path.join(ROOT, 'public');
+const DATA = path.join(ROOT, 'data');
+const DB_FILE = path.join(DATA, 'db.json');
+const AUDIO_DIR = path.join(DATA, 'media', 'audio');
+const COVER_DIR = path.join(DATA, 'media', 'covers');
+const PORT = Number(process.env.PORT) || 3000;
+const DEMO = process.env.DEMO !== '0';
+const DAY = 86400000;
+const MAX_AUDIO = 600 * 1024 * 1024;
+const MAX_COVER = 8 * 1024 * 1024;
+const AUDIO_EXT = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/ogg': 'ogg', 'audio/webm': 'webm' };
+const COVER_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.webm': 'audio/webm' };
+
+/* ---------- storage ---------- */
+
+fs.mkdirSync(AUDIO_DIR, { recursive: true });
+fs.mkdirSync(COVER_DIR, { recursive: true });
+const db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : seed();
+
+// Keep demo gigs in the future so "Parties near you" never goes empty.
+const today = new Date().toISOString().slice(0, 10);
+for (const u of db.users) for (const g of u.dj?.gigs || []) {
+  while (g.demo && g.date < today) g.date = new Date(Date.parse(g.date) + 28 * DAY).toISOString().slice(0, 10);
+}
+
+let saveTimer;
+function flush() {
+  clearTimeout(saveTimer);
+  fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db));
+  fs.renameSync(DB_FILE + '.tmp', DB_FILE);
+}
+const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); };
+flush();
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { flush(); process.exit(0); });
+
+/* ---------- helpers ---------- */
+
+const newId = () => crypto.randomBytes(8).toString('base64url');
+const now = () => Date.now();
+const userById = id => db.users.find(u => u.id === id);
+const userByHandle = h => db.users.find(u => u.handle === h);
+const mixById = id => db.mixes.find(m => m.id === id);
+const isLive = m => m.status === 'live';
+const liveMixes = () => db.mixes.filter(isLive);
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const fail = (status, msg) => { throw new HttpError(status, msg); };
+
+function hashPassword(pw, salt = crypto.randomBytes(16).toString('hex')) {
+  return { salt, hash: crypto.scryptSync(pw, salt, 64).toString('hex') };
+}
+function checkPassword(u, pw) {
+  const { hash } = hashPassword(pw, u.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(u.hash, 'hex'));
+}
+
+function uniqueHandle(name) {
+  const base = name.toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-').slice(0, 24) || 'user';
+  let h = base, n = 1;
+  while (userByHandle(h) || ['me', 'settings', 'studio'].includes(h)) h = `${base}-${++n}`;
+  return h;
+}
+
+const str = (v, max, min = 0) => {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (s.length < min || s.length > max) fail(400, min ? `Must be ${min}-${max} characters` : `Must be under ${max} characters`);
+  return s;
+};
+const urlOrEmpty = v => {
+  const s = str(v, 300);
+  if (s && !/^https?:\/\/[^\s]+$/i.test(s)) fail(400, 'Links must start with http:// or https://');
+  return s;
+};
+const validGenres = (list, max = 8) => (Array.isArray(list) ? list : []).filter(g => GENRE_INDEX[g]).slice(0, max);
+const validCity = c => (CITY_INDEX[c] ? c : fail(400, 'Pick a city from the list'));
+
+// "0:00 Artist - Title" per line; also accepts 1:02:03 and en/em dashes.
+function parseTracklist(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/).slice(0, 200)) {
+    const m = /^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—.)]?\s*(.+)$/.exec(line);
+    if (!m) continue;
+    const start = (+(m[1] || 0)) * 3600 + +m[2] * 60 + +m[3];
+    const rest = m[4].trim().slice(0, 160);
+    const split = rest.split(/\s+[-–—]\s+/);
+    out.push(split.length > 1 ? { artist: split[0], title: split.slice(1).join(' - '), start } : { artist: '', title: rest, start });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/* ---------- counts & serializers ---------- */
+
+function counts() {
+  const likes = {}, comments = {}, followers = {}, following = {};
+  for (const l of db.likes) likes[l.mixId] = (likes[l.mixId] || 0) + 1;
+  for (const c of db.comments) comments[c.mixId] = (comments[c.mixId] || 0) + 1;
+  for (const f of db.follows) { followers[f.to] = (followers[f.to] || 0) + 1; following[f.from] = (following[f.from] || 0) + 1; }
+  return { likes, comments, followers, following };
+}
+
+function miniUser(u) {
+  return { id: u.id, handle: u.handle, name: u.name, city: u.city, isDj: !!u.dj, avatar: u.avatar ? `/media/covers/${u.avatar}` : null };
+}
+
+function pubMix(m, c, { full = false } = {}) {
+  const dj = userById(m.djId);
+  return {
+    id: m.id, title: m.title, genre: m.genre, bpm: m.bpm || null, duration: m.duration, status: m.status,
+    tracks: m.tracks, description: full ? m.description : undefined,
+    audioUrl: m.audio ? `/media/audio/${m.audio}` : null, coverUrl: m.cover ? `/media/covers/${m.cover}` : null,
+    plays: m.plays, likes: (m.baseLikes || 0) + (c.likes[m.id] || 0), comments: c.comments[m.id] || 0,
+    createdAt: m.createdAt, dj: dj ? miniUser(dj) : null,
+  };
+}
+
+function followerCount(u, c) { return (u.dj?.baseFollowers || 0) + (c.followers[u.id] || 0); }
+const isFollowing = (me, u) => !!me && db.follows.some(f => f.from === me.id && f.to === u.id);
+const followingSet = me => new Set(me ? db.follows.filter(f => f.from === me.id).map(f => f.to) : []);
+const likedSet = me => new Set(me ? db.likes.filter(l => l.userId === me.id).map(l => l.mixId) : []);
+
+function pubDj(u, c, me) {
+  return { ...miniUser(u), genres: u.dj.genres, bookable: u.dj.bookable, followers: followerCount(u, c), following: isFollowing(me, u), bio: u.dj.bio };
+}
+
+function meFull(u) {
+  return {
+    ...miniUser(u), email: u.email, genres: u.genres, onboarded: !!u.onboarded,
+    dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, gigs: u.dj.gigs } : null,
+    following: [...followingSet(u)], liked: [...likedSet(u)], demo: !!u.demo,
+  };
+}
+
+// What someone is listening to. Demo listeners get a simulated "now playing" that changes every 12 minutes.
+function presenceOf(u) {
+  const p = db.presence[u.id];
+  if (p && p.mixId && now() - p.at < 10 * 60e3) return { mixId: p.mixId, at: p.at, live: true };
+  if (u.demo && !u.dj && !u.demoLogin) {
+    const slot = Math.floor(now() / (12 * 60e3));
+    const r = rng(u.id + ':' + slot);
+    if (r() < 0.6) {
+      const pool = liveMixes().filter(m => u.genres.includes(m.genre));
+      if (pool.length) return { mixId: pick(r, pool).id, at: now() - Math.floor(r() * 8 * 60e3), live: true };
+    }
+  }
+  const last = db.plays.findLast(x => x.userId === u.id);
+  return last ? { mixId: last.mixId, at: last.at, live: false } : null;
+}
+
+function upcomingGigs() {
+  const out = [];
+  const limit = new Date(now() + 60 * DAY).toISOString().slice(0, 10);
+  for (const u of db.users) for (const g of u.dj?.gigs || []) if (g.date >= today && g.date <= limit) out.push({ ...g, dj: miniUser(u) });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function djsNear(cityId, c, me, limit = 12) {
+  const here = CITY_INDEX[cityId];
+  return db.users.filter(u => u.dj && u.id !== me?.id)
+    .map(u => ({ ...pubDj(u, c, me), km: Math.round(distanceKm(here, CITY_INDEX[u.city])) }))
+    .sort((a, b) => a.km - b.km || b.followers - a.followers)
+    .slice(0, limit);
+}
+
+function gigsNear(cityId, limit = 10) {
+  const here = CITY_INDEX[cityId];
+  return upcomingGigs().map(g => ({ ...g, km: Math.round(distanceKm(here, CITY_INDEX[g.city])) }))
+    .sort((a, b) => (a.km > 150) - (b.km > 150) || a.date.localeCompare(b.date) || a.km - b.km)
+    .slice(0, limit);
+}
+
+const trending = c => liveMixes().map(m => ({ m, s: m.plays * Math.exp(-(now() - m.createdAt) / (30 * DAY)) }))
+  .sort((a, b) => b.s - a.s).map(x => pubMix(x.m, c));
+const fresh = c => liveMixes().sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c));
+
+/* ---------- personalised home ---------- */
+
+function homeFor(me) {
+  const c = counts();
+  const following = followingSet(me);
+  const liked = likedSet(me);
+  const friends = db.users.filter(u => following.has(u.id) && !u.dj);
+  const friendIds = new Set(friends.map(f => f.id));
+  const myPlays = db.plays.filter(p => p.userId === me.id);
+  const played = new Set(myPlays.map(p => p.mixId));
+  const city = CITY_INDEX[me.city];
+
+  const gw = {};
+  for (const g of me.genres) gw[g] = (gw[g] || 0) + 3;
+  for (const id of liked) { const m = mixById(id); if (m) gw[m.genre] = (gw[m.genre] || 0) + 1; }
+  for (const p of myPlays) { const m = mixById(p.mixId); if (m) gw[m.genre] = (gw[m.genre] || 0) + 0.3; }
+
+  const friendLikes = {};
+  for (const l of db.likes) if (friendIds.has(l.userId)) (friendLikes[l.mixId] ||= []).push(l.userId);
+
+  const score = m => (gw[m.genre] || 0) + (following.has(m.djId) ? 3 : 0) + (friendLikes[m.id]?.length || 0) * 1.5
+    + Math.log10(1 + m.plays) * 0.6 + 3 * Math.exp(-(now() - m.createdAt) / (14 * DAY))
+    - (played.has(m.id) ? 2.5 : 0) - (liked.has(m.id) ? 1 : 0) + (m.djId === me.id ? -10 : 0);
+  const live = liveMixes();
+  const sections = [];
+
+  const activity = friends.map(u => ({ user: miniUser(u), p: presenceOf(u) })).filter(x => x.p)
+    .sort((a, b) => b.p.live - a.p.live || b.p.at - a.p.at).slice(0, 12)
+    .map(({ user, p }) => ({ user, live: p.live, at: p.at, mix: mixById(p.mixId) && pubMix(mixById(p.mixId), c) }))
+    .filter(x => x.mix);
+  sections.push({ id: 'friends', type: 'friends', title: 'Friends are listening to', items: activity });
+
+  const fromFollowed = live.filter(m => following.has(m.djId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 8);
+  sections.push({ id: 'following', type: 'feed', title: 'New from DJs you follow', items: fromFollowed.map(m => pubMix(m, c, { full: true })) });
+
+  const picked = live.map(m => ({ m, s: score(m) })).sort((a, b) => b.s - a.s).slice(0, 14).map(x => pubMix(x.m, c));
+  sections.push({ id: 'for-you', type: 'mixes', title: 'Picked for you', subtitle: 'Based on your genres, hearts and follows', items: picked });
+
+  sections.push({ id: 'djs-near', type: 'djs', title: `DJs near ${city.name}`, subtitle: 'Book them for your next party', items: djsNear(me.city, c, me) });
+  sections.push({ id: 'gigs', type: 'gigs', title: `Parties near ${city.name}`, items: gigsNear(me.city) });
+
+  const hearted = Object.entries(friendLikes).sort((a, b) => b[1].length - a[1].length).slice(0, 12)
+    .map(([id, users]) => mixById(id)).filter(m => m && isLive(m))
+    .map(m => ({ ...pubMix(m, c), friends: friendLikes[m.id].slice(0, 3).map(id => miniUser(userById(id))) }));
+  sections.push({ id: 'friends-hearts', type: 'mixes', title: 'Your friends are hearting', items: hearted });
+
+  const topGenre = Object.entries(gw).sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (topGenre) sections.push({ id: 'genre', type: 'mixes', title: `Because you like ${GENRE_INDEX[topGenre].name}`, link: `/genre/${topGenre}`, items: live.filter(m => m.genre === topGenre).sort((a, b) => b.plays - a.plays).map(m => pubMix(m, c)) });
+
+  const local = live.filter(m => { const d = userById(m.djId); return d && distanceKm(city, CITY_INDEX[d.city]) < 300; }).sort((a, b) => b.plays - a.plays);
+  sections.push({ id: 'local', type: 'mixes', title: `Hot in ${city.name}`, subtitle: 'Mixes from local DJs', items: local.map(m => pubMix(m, c)) });
+
+  const suggestedFriends = db.users.filter(u => !u.dj && u.id !== me.id && !following.has(u.id))
+    .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
+    .sort((a, b) => b.s - a.s).slice(0, 6).map(x => ({ ...miniUser(x.u), genres: x.u.genres }));
+  sections.push({ id: 'people', type: 'people', title: 'People you might know', items: suggestedFriends });
+
+  sections.push({ id: 'trending', type: 'mixes', title: 'Trending on Cueup', items: trending(c).slice(0, 14) });
+  return { sections: sections.filter(s => s.items.length) };
+}
+
+/* ---------- http plumbing ---------- */
+
+function send(res, status, body, headers = {}) {
+  const data = body === undefined ? '' : JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(data);
+}
+
+function readJson(req, limit = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', ch => { size += ch.length; if (size > limit) { reject(new HttpError(413, 'Request too large')); req.destroy(); } else chunks.push(ch); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new HttpError(400, 'Invalid JSON')); } });
+    req.on('error', reject);
+  });
+}
+
+function writeUpload(req, file, limit) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > limit) return reject(new HttpError(413, 'File is too large'));
+    const tmp = file + '.part';
+    const out = fs.createWriteStream(tmp);
+    let size = 0, failed = false;
+    const abort = err => { if (failed) return; failed = true; out.destroy(); fs.rm(tmp, { force: true }, () => {}); reject(err); };
+    req.on('data', ch => { size += ch.length; if (size > limit) { abort(new HttpError(413, 'File is too large')); req.destroy(); } });
+    req.on('error', abort);
+    out.on('error', abort);
+    out.on('finish', () => { if (failed) return; if (!size) return abort(new HttpError(400, 'Empty file')); fs.renameSync(tmp, file); resolve(size); });
+    req.pipe(out);
+  });
+}
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function sessionUser(req) {
+  const tok = parseCookies(req).cu_session;
+  const s = tok && db.sessions[tok];
+  return s ? userById(s.userId) : null;
+}
+function startSession(res, u) {
+  const tok = crypto.randomBytes(32).toString('base64url');
+  db.sessions[tok] = { userId: u.id, at: now() };
+  save();
+  res.setHeader('Set-Cookie', `cu_session=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`);
+}
+
+const requireUser = me => me || fail(401, 'Sign in to do that');
+const requireDj = me => (requireUser(me).dj ? me : fail(403, 'Only DJ accounts can do that'));
+function ownMix(me, id) {
+  const m = mixById(id) || fail(404, 'Mix not found');
+  if (m.djId !== requireDj(me).id) fail(403, 'Not your mix');
+  return m;
+}
+function removeFile(dir, name) { if (name) fs.rm(path.join(dir, name), { force: true }, () => {}); }
+
+/* ---------- routes ---------- */
+
+const routes = [];
+const route = (method, pattern, handler) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
+
+route('GET', '/api/me', ({ me }) => ({ user: me ? meFull(me) : null, demo: DEMO }));
+
+route('POST', '/api/signup', async ({ req, res }) => {
+  const b = await readJson(req);
+  const name = str(b.name, 40, 1);
+  const email = str(b.email, 120, 3).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email');
+  if (typeof b.password !== 'string' || b.password.length < 8) fail(400, 'Password must be at least 8 characters');
+  if (db.users.some(u => u.email === email)) fail(409, 'An account with that email already exists');
+  const u = {
+    id: newId(), handle: uniqueHandle(name), name, email, ...hashPassword(b.password), city: validCity(b.city),
+    genres: [], onboarded: false, createdAt: now(),
+    dj: b.isDj ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' }, gigs: [] } : null,
+  };
+  db.users.push(u);
+  startSession(res, u);
+  return { user: meFull(u) };
+});
+
+route('POST', '/api/login', async ({ req, res }) => {
+  const b = await readJson(req);
+  const u = db.users.find(x => x.email === String(b.email || '').trim().toLowerCase());
+  if (!u || u.demo || !checkPassword(u, String(b.password || ''))) fail(401, 'Email or password is incorrect');
+  startSession(res, u);
+  return { user: meFull(u) };
+});
+
+route('POST', '/api/demo-login', async ({ req, res }) => {
+  if (!DEMO) fail(404, 'Demo mode is off');
+  const b = await readJson(req);
+  const u = db.users.find(x => x.demoLogin === (b.as === 'dj' ? 'dj' : 'listener'));
+  startSession(res, u);
+  return { user: meFull(u) };
+});
+
+route('POST', '/api/logout', ({ req, res }) => {
+  const tok = parseCookies(req).cu_session;
+  if (tok) { delete db.sessions[tok]; save(); }
+  res.setHeader('Set-Cookie', 'cu_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  return { ok: true };
+});
+
+route('PATCH', '/api/me', async ({ req, me }) => {
+  requireUser(me);
+  const b = await readJson(req);
+  if ('name' in b) me.name = str(b.name, 40, 1);
+  if ('city' in b) me.city = validCity(b.city);
+  if ('genres' in b) {
+    me.genres = validGenres(b.genres);
+    if (me.dj && !me.dj.genres.length) me.dj.genres = me.genres.slice(0, 4);
+  }
+  if ('onboarded' in b) me.onboarded = !!b.onboarded;
+  if (b.becomeDj && !me.dj) me.dj = { bio: '', genres: me.genres.slice(0, 3), bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' }, gigs: [] };
+  if (b.dj && me.dj) {
+    const d = b.dj;
+    if ('bio' in d) me.dj.bio = str(d.bio, 600);
+    if ('genres' in d) me.dj.genres = validGenres(d.genres, 4);
+    if ('bookable' in d) me.dj.bookable = !!d.bookable;
+    if (d.links) {
+      const booking = str(d.links.booking, 120);
+      if (booking && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(booking) && !/^https?:\/\//.test(booking)) fail(400, 'Booking contact must be an email or a link');
+      me.dj.links = { booking, instagram: urlOrEmpty(d.links.instagram), soundcloud: urlOrEmpty(d.links.soundcloud), website: urlOrEmpty(d.links.website) };
+    }
+    if (Array.isArray(d.gigs)) {
+      me.dj.gigs = d.gigs.slice(0, 20).map(g => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(g.date || '')) fail(400, 'Each set needs a date');
+        return { id: g.id || newId(), date: g.date, venue: str(g.venue, 60, 1), city: validCity(g.city), link: urlOrEmpty(g.link) };
+      }).sort((a, b) => a.date.localeCompare(b.date));
+    }
+  }
+  save();
+  return { user: meFull(me) };
+});
+
+route('GET', '/api/home', ({ me }) => (me ? homeFor(me) : { sections: [] }));
+
+route('GET', '/api/explore', ({ me }) => {
+  const c = counts();
+  const djs = db.users.filter(u => u.dj).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers);
+  return {
+    trending: trending(c).slice(0, 16), fresh: fresh(c).slice(0, 16), djs,
+    genres: GENRES.map(g => ({ id: g.id, count: liveMixes().filter(m => m.genre === g.id).length })),
+    gigs: upcomingGigs().slice(0, 12),
+  };
+});
+
+route('GET', '/api/genre/:id', ({ params, me }) => {
+  const g = GENRE_INDEX[params.id] || fail(404, 'Genre not found');
+  const c = counts();
+  return {
+    genre: g.id,
+    mixes: liveMixes().filter(m => m.genre === g.id).map(m => pubMix(m, c)),
+    djs: db.users.filter(u => u.dj && u.dj.genres.includes(g.id)).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers),
+  };
+});
+
+route('GET', '/api/nearby', ({ url, me }) => {
+  const city = CITY_INDEX[url.searchParams.get('city')] ? url.searchParams.get('city') : me?.city || 'london';
+  return { city, djs: djsNear(city, counts(), me, 30), gigs: gigsNear(city, 30) };
+});
+
+route('GET', '/api/mixes/:id', ({ params, me }) => {
+  const m = mixById(params.id);
+  if (!m || (!isLive(m) && m.djId !== me?.id)) fail(404, 'Mix not found');
+  const c = counts();
+  const dj = userById(m.djId);
+  return {
+    mix: pubMix(m, c, { full: true }),
+    dj: dj ? pubDj(dj, c, me) : null,
+    liked: !!me && db.likes.some(l => l.userId === me.id && l.mixId === m.id),
+    comments: db.comments.filter(x => x.mixId === m.id).sort((a, b) => b.at - a.at).map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }) })),
+    more: liveMixes().filter(x => x.djId === m.djId && x.id !== m.id).sort((a, b) => b.createdAt - a.createdAt).map(x => pubMix(x, c)),
+    related: liveMixes().filter(x => x.genre === m.genre && x.djId !== m.djId).sort((a, b) => b.plays - a.plays).slice(0, 12).map(x => pubMix(x, c)),
+  };
+});
+
+route('POST', '/api/mixes', async ({ req, me }) => {
+  requireDj(me);
+  const b = await readJson(req);
+  const duration = Number(b.duration);
+  if (!(duration > 0 && duration < 24 * 3600)) fail(400, 'Could not read the audio length');
+  const m = {
+    id: newId(), djId: me.id, title: str(b.title, 90, 1), genre: GENRE_INDEX[b.genre] ? b.genre : fail(400, 'Pick a genre'),
+    description: str(b.description, 1500), tracks: parseTracklist(b.tracklist).filter(t => t.start < duration),
+    duration, bpm: null, status: 'draft', audio: null, cover: null, createdAt: now(), plays: 0,
+  };
+  db.mixes.push(m);
+  save();
+  return { mix: pubMix(m, counts(), { full: true }) };
+});
+
+route('PUT', '/api/mixes/:id/audio', async ({ req, params, me }) => {
+  const m = ownMix(me, params.id);
+  const type = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
+  const ext = AUDIO_EXT[type] || fail(415, 'Upload an MP3, M4A, WAV, FLAC or OGG file');
+  const name = `${m.id}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  await writeUpload(req, path.join(AUDIO_DIR, name), MAX_AUDIO);
+  removeFile(AUDIO_DIR, m.audio);
+  m.audio = name;
+  if (m.status === 'draft') { m.status = 'live'; m.createdAt = now(); }
+  save();
+  return { mix: pubMix(m, counts(), { full: true }) };
+});
+
+route('PUT', '/api/mixes/:id/cover', async ({ req, params, me }) => {
+  const m = ownMix(me, params.id);
+  const type = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
+  const ext = COVER_EXT[type] || fail(415, 'Cover must be a JPG, PNG or WebP image');
+  const name = `${m.id}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  await writeUpload(req, path.join(COVER_DIR, name), MAX_COVER);
+  removeFile(COVER_DIR, m.cover);
+  m.cover = name;
+  save();
+  return { mix: pubMix(m, counts(), { full: true }) };
+});
+
+route('PATCH', '/api/mixes/:id', async ({ req, params, me }) => {
+  const m = ownMix(me, params.id);
+  const b = await readJson(req);
+  if ('title' in b) m.title = str(b.title, 90, 1);
+  if ('genre' in b) m.genre = GENRE_INDEX[b.genre] ? b.genre : fail(400, 'Pick a genre');
+  if ('description' in b) m.description = str(b.description, 1500);
+  if ('tracklist' in b) m.tracks = parseTracklist(b.tracklist).filter(t => t.start < m.duration);
+  save();
+  return { mix: pubMix(m, counts(), { full: true }) };
+});
+
+route('DELETE', '/api/mixes/:id', ({ params, me }) => {
+  const m = ownMix(me, params.id);
+  db.mixes = db.mixes.filter(x => x !== m);
+  db.likes = db.likes.filter(l => l.mixId !== m.id);
+  db.comments = db.comments.filter(x => x.mixId !== m.id);
+  removeFile(AUDIO_DIR, m.audio);
+  removeFile(COVER_DIR, m.cover);
+  save();
+  return { ok: true };
+});
+
+route('POST', '/api/mixes/:id/like', ({ params, me }) => {
+  requireUser(me);
+  const m = mixById(params.id);
+  if (!m || !isLive(m)) fail(404, 'Mix not found');
+  if (!db.likes.some(l => l.userId === me.id && l.mixId === m.id)) db.likes.push({ userId: me.id, mixId: m.id, at: now() });
+  save();
+  return { liked: true, likes: (m.baseLikes || 0) + counts().likes[m.id] };
+});
+route('DELETE', '/api/mixes/:id/like', ({ params, me }) => {
+  requireUser(me);
+  const m = mixById(params.id) || fail(404, 'Mix not found');
+  db.likes = db.likes.filter(l => !(l.userId === me.id && l.mixId === m.id));
+  save();
+  return { liked: false, likes: (m.baseLikes || 0) + (counts().likes[m.id] || 0) };
+});
+
+route('POST', '/api/mixes/:id/comments', async ({ req, params, me }) => {
+  requireUser(me);
+  const m = mixById(params.id);
+  if (!m || !isLive(m)) fail(404, 'Mix not found');
+  const b = await readJson(req);
+  const t = b.t == null ? null : Math.max(0, Math.min(m.duration, Math.floor(Number(b.t) || 0)));
+  const cmt = { id: newId(), mixId: m.id, userId: me.id, text: str(b.text, 500, 1), t, at: now() };
+  db.comments.push(cmt);
+  save();
+  return { comment: { ...cmt, user: miniUser(me) } };
+});
+
+route('DELETE', '/api/comments/:id', ({ params, me }) => {
+  requireUser(me);
+  const cmt = db.comments.find(x => x.id === params.id) || fail(404, 'Comment not found');
+  if (cmt.userId !== me.id && mixById(cmt.mixId)?.djId !== me.id) fail(403, 'You can only delete your own comments');
+  db.comments = db.comments.filter(x => x !== cmt);
+  save();
+  return { ok: true };
+});
+
+route('POST', '/api/mixes/:id/play', ({ params, me }) => {
+  const m = mixById(params.id);
+  if (!m || !isLive(m)) fail(404, 'Mix not found');
+  m.plays++;
+  if (me) {
+    db.plays.push({ userId: me.id, mixId: m.id, at: now() });
+    if (db.plays.length > 20000) db.plays = db.plays.slice(-15000);
+    db.presence[me.id] = { mixId: m.id, at: now() };
+  }
+  save();
+  return { plays: m.plays };
+});
+
+route('POST', '/api/presence', async ({ req, me }) => {
+  if (!me) return { ok: true };
+  const b = await readJson(req);
+  db.presence[me.id] = { mixId: b.mixId && mixById(b.mixId) ? b.mixId : null, at: now() };
+  return { ok: true };
+});
+
+route('GET', '/api/users/:handle', ({ params, me }) => {
+  const u = userByHandle(params.handle) || fail(404, 'Profile not found');
+  const c = counts();
+  const own = me?.id === u.id;
+  const seen = new Set();
+  const recent = db.plays.filter(p => p.userId === u.id).reverse().filter(p => !seen.has(p.mixId) && seen.add(p.mixId)).slice(0, 12)
+    .map(p => mixById(p.mixId)).filter(m => m && isLive(m)).map(m => pubMix(m, c));
+  const hearted = db.likes.filter(l => l.userId === u.id).sort((a, b) => b.at - a.at).slice(0, 18)
+    .map(l => mixById(l.mixId)).filter(m => m && isLive(m)).map(m => pubMix(m, c));
+  const followingUsers = db.follows.filter(f => f.from === u.id).map(f => userById(f.to)).filter(Boolean);
+  const p = presenceOf(u);
+  return {
+    user: {
+      ...miniUser(u), genres: u.genres, followers: followerCount(u, c), followingCount: c.following[u.id] || 0,
+      isFollowing: isFollowing(me, u), followsYou: !!me && db.follows.some(f => f.from === u.id && f.to === me.id), own,
+      dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, gigs: u.dj.gigs.filter(g => g.date >= today) } : null,
+    },
+    listening: p && p.live && mixById(p.mixId) ? pubMix(mixById(p.mixId), c) : null,
+    mixes: u.dj ? db.mixes.filter(m => m.djId === u.id && (isLive(m) || own)).sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c)) : [],
+    recent, hearted,
+    followingDjs: followingUsers.filter(x => x.dj).slice(0, 20).map(x => pubDj(x, c, me)),
+    friends: followingUsers.filter(x => !x.dj).slice(0, 20).map(miniUser),
+  };
+});
+
+route('POST', '/api/users/:handle/follow', ({ params, me }) => {
+  requireUser(me);
+  const u = userByHandle(params.handle) || fail(404, 'Profile not found');
+  if (u.id === me.id) fail(400, 'You can’t follow yourself');
+  if (!isFollowing(me, u)) db.follows.push({ from: me.id, to: u.id, at: now() });
+  save();
+  return { following: true, followers: followerCount(u, counts()) };
+});
+route('DELETE', '/api/users/:handle/follow', ({ params, me }) => {
+  requireUser(me);
+  const u = userByHandle(params.handle) || fail(404, 'Profile not found');
+  db.follows = db.follows.filter(f => !(f.from === me.id && f.to === u.id));
+  save();
+  return { following: false, followers: followerCount(u, counts()) };
+});
+
+route('GET', '/api/search', ({ url, me }) => {
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  if (!q) return { mixes: [], djs: [], people: [], tracks: [] };
+  const c = counts();
+  const has = s => String(s || '').toLowerCase().includes(q);
+  const live = liveMixes();
+  const tracks = [];
+  for (const m of live) for (const t of m.tracks) if (tracks.length < 30 && (has(t.title) || has(t.artist))) tracks.push({ ...t, mix: pubMix(m, c) });
+  return {
+    mixes: live.filter(m => has(m.title) || has(userById(m.djId)?.name) || has(GENRE_INDEX[m.genre]?.name)).sort((a, b) => b.plays - a.plays).slice(0, 30).map(m => pubMix(m, c)),
+    djs: db.users.filter(u => u.dj && (has(u.name) || has(CITY_INDEX[u.city]?.name) || u.dj.genres.some(g => has(GENRE_INDEX[g].name)))).map(u => pubDj(u, c, me)),
+    people: db.users.filter(u => !u.dj && u.id !== me?.id && (has(u.name) || has(u.handle))).slice(0, 20).map(miniUser),
+    tracks,
+  };
+});
+
+route('GET', '/api/library', ({ me }) => {
+  requireUser(me);
+  const c = counts();
+  const seen = new Set();
+  return {
+    hearted: db.likes.filter(l => l.userId === me.id).sort((a, b) => b.at - a.at).map(l => mixById(l.mixId)).filter(m => m && isLive(m)).map(m => pubMix(m, c)),
+    following: db.follows.filter(f => f.from === me.id).map(f => userById(f.to)).filter(Boolean).map(u => (u.dj ? pubDj(u, c, me) : { ...miniUser(u), following: true })),
+    history: db.plays.filter(p => p.userId === me.id).reverse().filter(p => !seen.has(p.mixId) && seen.add(p.mixId)).slice(0, 50)
+      .map(p => mixById(p.mixId)).filter(m => m && isLive(m)).map(m => pubMix(m, c)),
+  };
+});
+
+route('GET', '/api/suggestions', ({ me }) => {
+  requireUser(me);
+  const c = counts();
+  const here = CITY_INDEX[me.city];
+  const djs = db.users.filter(u => u.dj && u.id !== me.id)
+    .map(u => ({ u, s: u.dj.genres.filter(g => me.genres.includes(g)).length * 2 + (distanceKm(here, CITY_INDEX[u.city]) < 300 ? 3 : 0) + Math.log10(followerCount(u, c)) }))
+    .sort((a, b) => b.s - a.s).slice(0, 12).map(x => ({ ...pubDj(x.u, c, me), km: Math.round(distanceKm(here, CITY_INDEX[x.u.city])) }));
+  const people = db.users.filter(u => !u.dj && u.id !== me.id)
+    .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
+    .sort((a, b) => b.s - a.s).slice(0, 8).map(x => ({ ...miniUser(x.u), following: isFollowing(me, x.u) }));
+  return { djs, people };
+});
+
+route('GET', '/api/studio', ({ me }) => {
+  requireDj(me);
+  const c = counts();
+  const mine = db.mixes.filter(m => m.djId === me.id).sort((a, b) => b.createdAt - a.createdAt);
+  const mixes = mine.map(m => pubMix(m, c, { full: true }));
+  return {
+    stats: {
+      plays: mine.reduce((s, m) => s + m.plays, 0), likes: mixes.reduce((s, m) => s + m.likes, 0),
+      followers: followerCount(me, c), comments: mixes.reduce((s, m) => s + m.comments, 0),
+    },
+    mixes,
+    recentComments: db.comments.filter(x => mine.some(m => m.id === x.mixId)).sort((a, b) => b.at - a.at).slice(0, 8)
+      .map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }), mixTitle: mixById(x.mixId).title })),
+  };
+});
+
+/* ---------- static files ---------- */
+
+function sendFile(req, res, file, cache) {
+  let st;
+  try { st = fs.statSync(file); } catch { return false; }
+  if (!st.isFile()) return false;
+  const type = TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': cache };
+  const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? +range[1] : Math.max(0, st.size - +range[2]);
+    let end = range[1] && range[2] ? Math.min(+range[2], st.size - 1) : st.size - 1;
+    if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return true; }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    fs.createReadStream(file, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': st.size });
+    if (req.method === 'HEAD') res.end(); else fs.createReadStream(file).pipe(res);
+  }
+  return true;
+}
+
+function serveStatic(req, res, pathname) {
+  if (pathname.startsWith('/media/')) {
+    const [, , kind, name] = pathname.split('/');
+    const dir = kind === 'audio' ? AUDIO_DIR : kind === 'covers' ? COVER_DIR : null;
+    if (dir && name && /^[\w.-]+$/.test(name) && sendFile(req, res, path.join(dir, name), 'public, max-age=31536000, immutable')) return;
+    res.writeHead(404); return res.end('Not found');
+  }
+  const file = path.normalize(path.join(PUBLIC, decodeURIComponent(pathname)));
+  if (file.startsWith(PUBLIC + path.sep) && path.extname(file) && sendFile(req, res, file, 'no-cache')) return;
+  if (path.extname(pathname)) { res.writeHead(404); return res.end('Not found'); }
+  sendFile(req, res, path.join(PUBLIC, 'index.html'), 'no-cache'); // app routes
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  if (!url.pathname.startsWith('/api/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+    return serveStatic(req, res, url.pathname);
+  }
+  try {
+    // Every state-changing request must come from our own scripts (blocks cross-site form posts).
+    if (req.method !== 'GET' && req.headers['x-cueup'] !== '1') fail(403, 'Forbidden');
+    const r = routes.find(x => x.method === req.method && x.re.test(url.pathname));
+    if (!r) fail(404, 'Not found');
+    const params = url.pathname.match(r.re).groups || {};
+    const out = await r.handler({ req, res, url, params, me: sessionUser(req) });
+    send(res, 200, out);
+  } catch (err) {
+    if (!(err instanceof HttpError)) console.error(err);
+    if (!res.headersSent) send(res, err.status || 500, { error: err instanceof HttpError ? err.message : 'Something went wrong' });
+  }
+});
+
+server.listen(PORT, () => console.log(`Cueup running at http://localhost:${PORT}`));

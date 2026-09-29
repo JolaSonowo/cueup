@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cueup</title>
+  <meta name="description" content="Stream DJ mixes, follow DJs, see what your friends are playing and find DJs and parties near you.">
+  <meta name="theme-color" content="#0b0b0f">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c8f73d'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='none' stroke='%230b0b0f' stroke-width='3'/%3E%3Ccircle cx='22' cy='10' r='3.2' fill='%230b0b0f'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Sans:opsz,wght@9..40,400..700&display=swap">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <a class="skip" href="#view">Skip to content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="logo" href="/" aria-label="Cueup home"><span class="logo-mark" aria-hidden="true"></span>cueup</a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/" data-nav="home">Home</a>
+        <a href="/explore" data-nav="explore">Explore</a>
+        <a href="/nearby" data-nav="nearby">Near me</a>
+        <a href="/library" data-nav="library" id="nav-library" hidden>Library</a>
+      </nav>
+      <label class="top-search">
+        <i data-icon="search"></i>
+        <input id="top-search" type="search" placeholder="Search mixes, DJs, friends" autocomplete="off" aria-label="Search">
+      </label>
+      <div class="top-actions" id="top-actions"></div>
+    </div>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <div class="player" id="player" aria-label="Player">
+    <div class="pl-progress" aria-hidden="true"></div>
+    <div class="pl-left">
+      <button class="pl-cover" id="pl-cover" aria-label="Open mix"></button>
+      <div class="pl-info">
+        <div class="pl-title" id="pl-title">Nothing playing</div>
+        <div class="pl-sub" id="pl-sub">Pick a mix to get started</div>
+      </div>
+      <div id="pl-like" class="pl-like"></div>
+    </div>
+    <div class="pl-center">
+      <div class="pl-controls">
+        <button class="icon-btn" data-prev aria-label="Previous track" title="Previous track (Shift+←)"><i data-icon="prev"></i></button>
+        <button class="pl-toggle" data-toggle aria-label="Play"><i data-icon="play"></i></button>
+        <button class="icon-btn" data-next aria-label="Next track" title="Next track (Shift+→)"><i data-icon="next"></i></button>
+      </div>
+      <div class="pl-seek">
+        <span id="pl-cur" class="time">0:00</span>
+        <div id="pl-wave" class="pl-wave"></div>
+        <span id="pl-dur" class="time">0:00</span>
+      </div>
+    </div>
+    <div class="pl-right">
+      <button class="icon-btn" id="pl-queue" aria-label="Up next" title="Up next"><i data-icon="queue"></i></button>
+      <div class="vol">
+        <button class="icon-btn" id="pl-mute" aria-label="Mute"><i data-icon="vol"></i></button>
+        <input type="range" id="pl-vol" class="range" min="0" max="1" step="0.01" aria-label="Volume">
+      </div>
+      <button class="icon-btn" id="pl-expand" aria-label="Now playing" title="Now playing (F)"><i data-icon="expand"></i></button>
+    </div>
+    <div class="pl-mobile">
+      <button class="icon-btn" data-toggle aria-label="Play"><i data-icon="play"></i></button>
+      <button class="icon-btn" data-next aria-label="Next track"><i data-icon="next"></i></button>
+    </div>
+  </div>
+
+  <nav class="tabbar" aria-label="Sections">
+    <a href="/" data-nav="home"><i data-icon="home"></i><span>Home</span></a>
+    <a href="/explore" data-nav="explore"><i data-icon="compass"></i><span>Explore</span></a>
+    <a href="/search" data-nav="search"><i data-icon="search"></i><span>Search</span></a>
+    <a href="/nearby" data-nav="nearby"><i data-icon="pin"></i><span>Near me</span></a>
+    <a href="/login" data-nav="login" id="tab-me"><i data-icon="user"></i><span>Log in</span></a>
+  </nav>
+
+  <aside class="queue" id="queue" aria-label="Up next" aria-hidden="true">
+    <header class="queue-head"><h2>Up next</h2><button class="icon-btn" id="queue-close" aria-label="Close"><i data-icon="close"></i></button></header>
+    <div class="queue-body" id="queue-body"></div>
+  </aside>
+
+  <div class="np" id="np" aria-label="Now playing" aria-hidden="true">
+    <div class="np-bg"></div>
+    <header class="np-top">
+      <button class="icon-btn" id="np-close" aria-label="Close now playing"><i data-icon="down"></i></button>
+      <span class="np-kicker">Now playing</span>
+      <button class="icon-btn" data-queue-open aria-label="Up next"><i data-icon="queue"></i></button>
+    </header>
+    <div class="np-body">
+      <div class="np-stage">
+        <canvas id="np-viz" class="np-viz"></canvas>
+        <div id="np-cover" class="np-cover"></div>
+        <div id="np-bubbles" class="np-bubbles" aria-live="polite"></div>
+      </div>
+      <div class="np-info">
+        <h2 id="np-title"></h2>
+        <div id="np-dj" class="np-dj"></div>
+        <div id="np-track" class="np-track"></div>
+        <div id="np-wave" class="np-wave"></div>
+        <div class="np-times"><span id="np-cur">0:00</span><span id="np-dur">0:00</span></div>
+        <div class="np-controls">
+          <button class="icon-btn lg" data-prev aria-label="Previous track"><i data-icon="prev"></i></button>
+          <button class="pl-toggle xl" data-toggle aria-label="Play"><i data-icon="play"></i></button>
+          <button class="icon-btn lg" data-next aria-label="Next track"><i data-icon="next"></i></button>
+        </div>
+        <div id="np-actions" class="np-actions"></div>
+      </div>
+      <aside class="np-side">
+        <h3>Tracklist</h3>
+        <ol id="np-tracks" class="tracklist"></ol>
+      </aside>
+    </div>
+  </div>
+
+  <div class="modal" id="modal"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

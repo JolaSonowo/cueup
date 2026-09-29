@@ -1,0 +1,12 @@
+{
+  "name": "cueup",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stream DJ mixes, follow DJs, see what friends are playing, and find DJs and parties near you.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/server.js",
+    "reset": "rm -rf data && node server/server.js"
+  }
+}
