@@ -62,6 +62,10 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 - **Live streaming** is real: the DJ’s browser captures camera and audio. They can pick their mixer or audio interface, and echo cancelling, noise suppression and auto gain are turned off so the music isn’t mangled. It streams to each viewer over WebRTC, with the server relaying signalling, chat and hearts over Server-Sent Events. Demo DJs are simulated: one of their mixes plays from a shared start time, so everyone hears the same moment, with some simulated crowd chat.
 - Maps use Leaflet with OpenStreetMap tiles (darkened in CSS) and the leaflet.heat plugin, loaded only when a map is shown. OpenStreetMap’s free tiles are fine for testing; switch to a keyed tile provider (MapTiler, Stadia, Mapbox) before launch.
 
+## Company & legal pages
+
+The site-wide footer has © year, “All rights reserved”, a trademark line, and links to **About, Contact, Terms of Service, Privacy Policy, Cookie Policy and Copyright & takedowns**. The legal pages are plain-language **templates**, marked as such on the page. A lawyer needs to complete them (company name, address, governing law) before launch. The contact emails use the placeholder domain `cueup.example`. The logo uses ™, which you can use before registering; ® is only allowed once the trademark is registered.
+
 ## Before this goes public
 
 This is a working prototype, not production infrastructure. To launch it you'd need:

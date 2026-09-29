@@ -99,7 +99,7 @@ export async function viewLanding() {
         <div><strong>Are you a DJ?</strong><p class="dim">Upload your mixes, go live and post your events on Cueup.</p></div>
         <div class="cta-row"><a class="btn sm" href="/join?dj=1">Join as a DJ</a>${session.demo ? '<button class="btn ghost sm" data-demo="dj">See the DJ demo</button>' : ''}</div>
       </section>
-      <footer class="site-foot"><div class="logo small"><span class="logo-mark"></span>cueup</div><p class="dim small">All DJs, mixes, live streams and events in this demo are fictional.</p></footer>`,
+`,
   };
 }
 
@@ -149,10 +149,10 @@ export async function viewExplore() {
         <div id="chart-body">${first ? chartList(ch.charts[first]) : ''}</div>
         <a class="see-all chart-more" id="chart-more" href="/genre/${first}">See all ${esc(GENRE_INDEX[first]?.name || '')}</a>
       </section>
-      ${rail('DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''), { sub: ex.djsNear.length ? `Starting with DJs around ${esc(city)}` : '' })}
       ${rail('Music genres', GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join(''), { link: '/genres' })}
       ${mixRail('Trending now', ex.trending)}
       ${mixRail('Fresh drops', ex.fresh)}
+      ${rail('DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''), { sub: ex.djsNear.length ? `Starting with DJs around ${esc(city)}` : '' })}
       ${ex.local.length ? mixRail(`Hot in ${esc(city)}`, ex.local, { sub: 'Mixes from DJs near you' }) : ''}
       <section class="nudge big">${icon('calendar')}<div><strong>Want to hear it live?</strong><p class="dim small">${ex.upcoming} parties and events coming up.</p></div><a class="btn primary sm" href="/events">See events</a></section>`,
     after(root) {
@@ -636,7 +636,7 @@ export async function viewJoin({ query }) {
     title: 'Join Cueup',
     html: `<div class="auth">
       <div class="auth-card">
-        <div class="logo"><span class="logo-mark"></span>cueup</div>
+        <div class="logo"><span class="logo-mark"></span>cueup<sup class="tm" aria-label="trademark">™</sup></div>
         <h1>${dj ? 'Join as a DJ' : 'Create your free account'}</h1>
         <p class="dim">${dj ? 'Upload your mixes, post your events and grow a following.' : 'Save mixes, follow DJs and find parties near you.'}</p>
         <form id="join" class="form" novalidate>
@@ -672,7 +672,7 @@ export async function viewLogin() {
   return {
     title: 'Log in · Cueup',
     html: `<div class="auth"><div class="auth-card">
-      <div class="logo"><span class="logo-mark"></span>cueup</div>
+      <div class="logo"><span class="logo-mark"></span>cueup<sup class="tm" aria-label="trademark">™</sup></div>
       <h1>Welcome back</h1>
       <form id="login" class="form">
         <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
@@ -1098,6 +1098,68 @@ export async function viewDjProfile() {
     },
   };
 }
+
+/* ---------- company & legal ----------
+   Plain-language placeholders so the footer links work. The legal pages are templates: have a lawyer
+   review and complete them (company name, address, governing law) before launch. */
+
+const CONTACT = 'hello@cueup.example';
+const LEGAL_NOTE = '<p class="legal-note">Template for launch. This page needs review by a qualified lawyer before Cueup goes live.</p>';
+const infoPage = (title, updated, body, legal = true) => ({
+  title: `${title} · Cueup`,
+  html: `<article class="info-page">
+    <header class="page-head"><h1>${title}</h1>${updated ? `<p class="dim">Last updated ${updated}</p>` : ''}</header>
+    ${legal ? LEGAL_NOTE : ''}
+    ${body}
+  </article>`,
+});
+const updated = new Date(2026, 8, 29).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+
+export const viewAbout = () => infoPage('About Cueup', '', `
+  <p class="lead">Cueup is the home of DJ mixes: full sets from DJs in every scene, DJs streaming live, and the parties they’re playing next.</p>
+  <h2>For listeners</h2><p>Stream hour-long mixes with tracklists you can jump around in, follow the DJs you love, watch them live, and find events near you.</p>
+  <h2>For DJs</h2><p>Upload your mixes, go live from your own setup, post your events and grow a following. <a class="link" href="/join?dj=1">Join as a DJ</a>.</p>`, false);
+
+export const viewContact = () => infoPage('Contact', '', `
+  <p class="lead">We’d love to hear from you.</p>
+  <ul class="info-list">
+    <li><strong>General and support:</strong> <a class="link" href="mailto:${CONTACT}">${CONTACT}</a></li>
+    <li><strong>DJs and partnerships:</strong> <a class="link" href="mailto:djs@cueup.example">djs@cueup.example</a></li>
+    <li><strong>Copyright and takedowns:</strong> see our <a class="link" href="/copyright">copyright policy</a></li>
+    <li><strong>Press:</strong> <a class="link" href="mailto:press@cueup.example">press@cueup.example</a></li>
+  </ul>`, false);
+
+export const viewTerms = () => infoPage('Terms of Service', updated, `
+  <h2>1. Agreement</h2><p>By using Cueup you agree to these terms. If you don’t agree, please don’t use the service.</p>
+  <h2>2. Accounts</h2><p>You must be old enough to use the service in your country and give accurate information. You’re responsible for activity on your account.</p>
+  <h2>3. Your content</h2><p>You keep ownership of what you upload. You give Cueup a licence to host, stream and display it so the service works. You confirm you have the rights needed for anything you upload, including the recordings in your mixes.</p>
+  <h2>4. Acceptable use</h2><p>No unlawful, infringing, hateful or harassing content, no spam, and no attempts to disrupt the service or other users.</p>
+  <h2>5. Live streams and events</h2><p>DJs are responsible for their live streams and the accuracy of events they post. Cueup doesn’t sell tickets and isn’t responsible for third-party events.</p>
+  <h2>6. Termination</h2><p>We may suspend or remove accounts or content that break these terms.</p>
+  <h2>7. Disclaimers and liability</h2><p>The service is provided “as is”. To the extent the law allows, Cueup isn’t liable for indirect or consequential losses.</p>
+  <h2>8. Changes</h2><p>We may update these terms and will tell you about significant changes.</p>
+  <h2>9. Contact</h2><p><a class="link" href="mailto:${CONTACT}">${CONTACT}</a></p>`);
+
+export const viewPrivacy = () => infoPage('Privacy Policy', updated, `
+  <h2>What we collect</h2><p>Account details (name, email, city), what you play, heart, follow, comment on and RSVP to, and technical data needed to run the service.</p>
+  <h2>How we use it</h2><p>To run Cueup, personalise what you see (such as Picked for you and events near you), show your activity to friends where the product says so, and keep the service safe.</p>
+  <h2>What others can see</h2><p>Your profile, what you’re listening to, your hearts and the events you’re going to are visible to other users.</p>
+  <h2>Location</h2><p>We use the city you choose. If you tap “Use my location”, your device’s location is used once to pick the nearest city and isn’t stored.</p>
+  <h2>Your rights</h2><p>You can access, correct or delete your data. Contact <a class="link" href="mailto:${CONTACT}">${CONTACT}</a>.</p>
+  <h2>Retention</h2><p>We keep data while your account is active and delete it within a reasonable period after you close it, unless the law requires otherwise.</p>`);
+
+export const viewCookies = () => infoPage('Cookie Policy', updated, `
+  <h2>Essential</h2><p>A single session cookie keeps you signed in. It’s required for the service to work.</p>
+  <h2>Stored in your browser</h2><p>Your theme choice, volume, and where you left off in mixes are saved in your browser’s local storage. They never leave your device.</p>
+  <h2>Third parties</h2><p>Maps load tiles from OpenStreetMap, and fonts come from Google Fonts. These services may receive your IP address when they load.</p>
+  <h2>No advertising cookies</h2><p>Cueup doesn’t use advertising or cross-site tracking cookies.</p>`);
+
+export const viewCopyright = () => infoPage('Copyright & Takedowns', updated, `
+  <p class="lead">DJ mixes contain other artists’ recordings. We respect creators’ rights and act quickly on valid notices.</p>
+  <h2>Report infringement</h2><p>If you own rights in content on Cueup and want it removed, email <a class="link" href="mailto:copyright@cueup.example">copyright@cueup.example</a> with:</p>
+  <ul class="info-list"><li>the link to the mix, live stream or event</li><li>what you own and how it’s being used</li><li>your contact details</li><li>a statement that you believe in good faith the use isn’t authorised, and that your notice is accurate</li></ul>
+  <h2>Counter-notices</h2><p>If your content was removed by mistake, reply to the removal email with your explanation.</p>
+  <h2>Repeat infringers</h2><p>Accounts that repeatedly infringe will be closed.</p>`);
 
 export function viewNotFound(text = 'That page doesn’t exist.') {
   return { title: 'Not found · Cueup', html: emptyState('Nothing here', esc(text), '<a class="btn primary" href="/">Go home</a>') };

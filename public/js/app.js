@@ -27,6 +27,12 @@ const ROUTES = [
   [/^\/nearby$/, () => ({ redirect: '/events' })],
   [/^\/search$/, V.viewSearch],
   [/^\/genres$/, V.viewGenres],
+  [/^\/about$/, V.viewAbout],
+  [/^\/contact$/, V.viewContact],
+  [/^\/terms$/, V.viewTerms],
+  [/^\/privacy$/, V.viewPrivacy],
+  [/^\/cookies$/, V.viewCookies],
+  [/^\/copyright$/, V.viewCopyright],
   [/^\/genre\/([\w-]+)$/, a => V.viewGenre({ ...a, id: a.m[1] })],
   [/^\/mix\/([^/]+)$/, a => V.viewMix({ ...a, id: decodeURIComponent(a.m[1]) })],
   [/^\/u\/([^/]+)$/, a => V.viewProfile({ ...a, handle: decodeURIComponent(a.m[1]) })],
@@ -234,6 +240,28 @@ async function becomeDj() {
   } catch (err) { toast(err.message); }
 }
 
+/* ---------- footer ---------- */
+
+function renderFooter() {
+  const year = new Date().getFullYear();
+  $('#site-footer').innerHTML = `<div class="footer-inner">
+    <div class="footer-brand">
+      <a class="logo small" href="/"><span class="logo-mark" aria-hidden="true"></span>cueup<sup class="tm" aria-label="trademark">™</sup></a>
+      <p class="dim small">The home of DJ mixes.</p>
+    </div>
+    <nav class="footer-cols" aria-label="Footer">
+      <div><h3>Cueup</h3><a href="/about">About</a><a href="/contact">Contact</a><a href="/genres">Genres</a><a href="/events">Events</a></div>
+      <div><h3>For DJs</h3><a href="/join?dj=1">Join as a DJ</a><a href="/studio">Studio</a><a href="/studio/live">Go live</a></div>
+      <div><h3>Legal</h3><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/cookies">Cookie Policy</a><a href="/copyright">Copyright &amp; takedowns</a></div>
+    </nav>
+  </div>
+  <div class="footer-legal">
+    <p>© ${year} Cueup. All rights reserved.</p>
+    <p>Cueup and the Cueup logo are trademarks of Cueup. Other names and marks may be trademarks of their respective owners.</p>
+    <p>All DJs, mixes, live streams and events in this demo are fictional.</p>
+  </div>`;
+}
+
 /* ---------- live alerts ---------- */
 
 async function refreshLiveDot() {
@@ -346,6 +374,7 @@ $('#theme-btn').addEventListener('click', () => Theme.toggle());
 Theme.onThemeChange(t => { paintThemeBtn(t); renderChrome(); });
 Theme.apply();
 initPlayer();
+renderFooter();
 try { await refreshMe(); } catch { /* offline: render as a guest */ }
 renderChrome();
 render();
