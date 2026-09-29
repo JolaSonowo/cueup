@@ -17,6 +17,14 @@ On the landing page, **Try the demo** signs you in as a listener, Ayo from Londo
 
 `npm run reset` wipes all data and starts again from the demo world.
 
+## Genres
+
+Built for an international club audience: **Tech House, House, Melodic House & Techno, Afro House, Amapiano, Techno, Deep House, Drum & Bass, UK Garage, Disco & Nu-Disco, Afrobeats, Hip-Hop & R&B**. The demo world has 32 fictional DJs playing in those styles across Ibiza, Miami, Tulum, Mexico City, São Paulo, Berlin, London, Lagos, Johannesburg, Sydney, Mykonos and more. Genres live in `public/js/shared.js`, and each one's demo audio style is in `public/js/engine.js`.
+
+## Light and dark mode
+
+The sun/moon button in the top bar switches between light and dark. **Settings → Appearance** also offers **Auto**, which follows the device. The choice is saved per browser and applied before the page paints, so there's no flash. Now Playing and live video stay dark in both modes. Colours are tokens at the top of `public/css/app.css`: the dark set on `:root`, the light set on `:root[data-theme="light"]`.
+
 ## What’s where
 
 - **Home**: short on purpose. **Your plans** (the next events you said you’re going to, only when you have some), pick up where you left off, Picked for you, New from DJs you follow, what’s on near you, and genres.

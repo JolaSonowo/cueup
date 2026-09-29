@@ -52,6 +52,8 @@ const STROKE = {
   headphones: '<path d="M4.5 16v-3.5a7.5 7.5 0 0 1 15 0V16"/><rect x="3.5" y="14" width="4" height="6" rx="1.5"/><rect x="16.5" y="14" width="4" height="6" rx="1.5"/>',
   disc: '<circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="2.4"/><path d="M12 6.2a5.8 5.8 0 0 1 5.8 5.8"/>',
   plays: '<path d="M8 5.5v13l10-6.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/>',
+  moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
 };
 export function icon(n, cls = '') {
   const inner = FILLED[n]
@@ -137,7 +139,7 @@ export function mixCard(m) {
   return `<article class="mcard" data-mix-id="${m.id}">
     <div class="mcard-cover" data-href="/mix/${m.id}">
       ${cover(m)}
-      <span class="chip-genre">${esc(genreName(m.genre))}</span>
+      <a class="chip-genre" href="/genre/${m.genre}">${esc(genreName(m.genre))}</a>
       <button class="mcard-play" data-play="${m.id}" aria-label="Play ${esc(m.title)}">${icon('play')}</button>
       <div class="mcard-progress" data-progress="${m.id}"></div>
     </div>
@@ -153,7 +155,7 @@ export function djCard(d) {
       <span class="dcard-name">${esc(d.name)}</span>
       <span class="dcard-meta">${icon('pin')}${esc(cityName(d.city))}${d.km != null ? ` · ${km(d.km)}` : ''}</span>
     </a>
-    <div class="dcard-genres">${(d.genres || []).slice(0, 2).map(g => `<span class="tag">${esc(genreName(g))}</span>`).join('')}</div>
+    <div class="dcard-genres">${(d.genres || []).slice(0, 2).map(g => `<a class="tag" href="/genre/${g}">${esc(genreName(g))}</a>`).join('')}</div>
     ${followBtn(d, 'sm')}
   </article>`;
 }
@@ -203,11 +205,11 @@ const eventArt = e => { const a = mixArt({ id: 'ev-' + e.id, genre: e.genre }); 
 export function eventCard(e) {
   const d = dateParts(e.date);
   return `<article class="ecard">
-    <a class="ecard-top" href="/event/${e.id}" style="${eventArt(e)}">
+    <div class="ecard-top" data-href="/event/${e.id}" style="${eventArt(e)}">
       <span class="ecard-date"><span>${d.mon}</span><strong>${d.day}</strong></span>
-      <span class="chip-genre">${esc(genreName(e.genre))}</span>
+      <a class="chip-genre" href="/genre/${e.genre}">${esc(genreName(e.genre))}</a>
       <span class="ecard-price">${esc(e.price || '')}</span>
-    </a>
+    </div>
     <div class="ecard-body">
       <a class="ecard-title" href="/event/${e.id}">${esc(e.title)}</a>
       <div class="dim small">${esc(whenLabel(e))} · ${esc(e.venue)}</div>
@@ -294,9 +296,9 @@ export function requireAuth(reason) {
 /* ---------- charts ---------- */
 
 const moveBadge = m => (m === 'new' ? '<span class="move new">New</span>'
-  : m > 0 ? `<span class="move up" title="Up ${m} from last week">▲${m}</span>`
-  : m < 0 ? `<span class="move down" title="Down ${-m} from last week">▼${-m}</span>`
-  : '<span class="move same" title="Same as last week">–</span>');
+  : m > 0 ? '<span class="move up" title="Up from last week" aria-label="Up from last week">▲</span>'
+  : m < 0 ? '<span class="move down" title="Down from last week" aria-label="Down from last week">▼</span>'
+  : '<span class="move same" title="Same as last week" aria-label="Same as last week">–</span>');
 
 export function chartList(top) {
   if (!top.length) return '<p class="dim">No DJs in this chart yet.</p>';

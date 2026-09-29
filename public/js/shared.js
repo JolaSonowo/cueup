@@ -20,15 +20,20 @@ export function rng(seed) {
 }
 export const pick = (r, arr) => arr[Math.floor(r() * arr.length)];
 
+// Ordered roughly by how big each sound is on the global club circuit.
 export const GENRES = [
-  { id: 'amapiano',   name: 'Amapiano',      bpm: 113, colors: ['#1fd39a', '#ffb020', '#2458ff'], blurb: 'Log drums, jazzy keys and slow-burning builds.' },
-  { id: 'afro-house', name: 'Afro House',    bpm: 122, colors: ['#ff7a1a', '#b8520a', '#0f6b3a'], blurb: 'Hypnotic percussion and spiritual chords for sunrise floors.' },
-  { id: 'afrobeats',  name: 'Afrobeats',     bpm: 104, colors: ['#ffd23f', '#ff5b14', '#c21a6b'], blurb: 'Bounce, highlife guitars and party anthems.' },
-  { id: 'house',      name: 'House',         bpm: 124, colors: ['#ff3d6e', '#ff9a3c', '#4a1fb8'], blurb: 'Four-on-the-floor grooves from basements to beaches.' },
-  { id: 'techno',     name: 'Techno',        bpm: 132, colors: ['#35e0ff', '#3b4a5e', '#0a0f1c'], blurb: 'Relentless machines and peak-time pressure.' },
-  { id: 'dnb',        name: 'Drum & Bass',   bpm: 174, colors: ['#ff3fb4', '#5b5bff', '#06707f'], blurb: 'Rolling breaks and heavy bass at 174.' },
-  { id: 'hiphop',     name: 'Hip-Hop',       bpm: 90,  colors: ['#b25bff', '#ff8a2a', '#1f1f26'], blurb: 'Boom bap, cyphers and mixtape classics.' },
-  { id: 'lofi',       name: 'Lo-Fi & Chill', bpm: 80,  colors: ['#8fc1ff', '#c3b2ff', '#ff9fb0'], blurb: 'Dusty keys and soft drums for focus and rainy days.' },
+  { id: 'tech-house',     name: 'Tech House',             bpm: 127, colors: ['#ff5b2e', '#ffd23f', '#3a1dd1'], blurb: 'Rolling basslines, chopped vocals and festival-sized grooves.' },
+  { id: 'house',          name: 'House',                  bpm: 124, colors: ['#ff3d6e', '#ff9a3c', '#4a1fb8'], blurb: 'Four-on-the-floor grooves from Chicago basements to Ibiza terraces.' },
+  { id: 'melodic-techno', name: 'Melodic House & Techno', bpm: 123, colors: ['#5b6bff', '#b86bff', '#0a0f2c'], blurb: 'Emotional synths and hypnotic builds, from Tulum sunsets to open-air sunrises.' },
+  { id: 'afro-house',     name: 'Afro House',             bpm: 122, colors: ['#ff7a1a', '#b8520a', '#0f6b3a'], blurb: 'Hypnotic percussion and spiritual chords for sunrise dancefloors.' },
+  { id: 'amapiano',       name: 'Amapiano',               bpm: 113, colors: ['#1fd39a', '#ffb020', '#2458ff'], blurb: 'Log drums, jazzy keys and slow-burning builds from South Africa.' },
+  { id: 'techno',         name: 'Techno',                 bpm: 132, colors: ['#35e0ff', '#3b4a5e', '#0a0f1c'], blurb: 'Relentless machines, dark rooms and peak-time pressure.' },
+  { id: 'deep-house',     name: 'Deep House',             bpm: 120, colors: ['#2ec5b6', '#1e5bff', '#0c1a2a'], blurb: 'Warm chords, deep subs and rooftop-at-golden-hour energy.' },
+  { id: 'dnb',            name: 'Drum & Bass',            bpm: 174, colors: ['#ff3fb4', '#5b5bff', '#06707f'], blurb: 'Rolling breaks and heavy bass at 174.' },
+  { id: 'ukg',            name: 'UK Garage',              bpm: 133, colors: ['#c8f73d', '#23b5ff', '#131a3a'], blurb: 'Two-step swing, bumping subs and silky vocals.' },
+  { id: 'disco',          name: 'Disco & Nu-Disco',       bpm: 118, colors: ['#ffcf3f', '#ff4fa3', '#3b1266'], blurb: 'Funky basslines, strings and mirrorball moments.' },
+  { id: 'afrobeats',      name: 'Afrobeats',              bpm: 104, colors: ['#ffd23f', '#ff5b14', '#c21a6b'], blurb: 'Bounce, highlife guitars and party anthems.' },
+  { id: 'hiphop',         name: 'Hip-Hop & R&B',          bpm: 92,  colors: ['#b25bff', '#ff8a2a', '#1f1f26'], blurb: 'Club rap, R&B blends and throwbacks, mixed live.' },
 ];
 export const GENRE_INDEX = Object.fromEntries(GENRES.map(g => [g.id, g]));
 
@@ -55,6 +60,14 @@ export const CITIES = [
   { id: 'toronto', name: 'Toronto', country: 'Canada', lat: 43.65, lng: -79.38 },
   { id: 'montreal', name: 'Montréal', country: 'Canada', lat: 45.5, lng: -73.57 },
   { id: 'tokyo', name: 'Tokyo', country: 'Japan', lat: 35.68, lng: 139.69 },
+  { id: 'miami', name: 'Miami', country: 'USA', lat: 25.76, lng: -80.19 },
+  { id: 'tulum', name: 'Tulum', country: 'Mexico', lat: 20.21, lng: -87.46 },
+  { id: 'mexico-city', name: 'Mexico City', country: 'Mexico', lat: 19.43, lng: -99.13 },
+  { id: 'sao-paulo', name: 'São Paulo', country: 'Brazil', lat: -23.55, lng: -46.63 },
+  { id: 'barcelona', name: 'Barcelona', country: 'Spain', lat: 41.39, lng: 2.17 },
+  { id: 'lisbon', name: 'Lisbon', country: 'Portugal', lat: 38.72, lng: -9.14 },
+  { id: 'mykonos', name: 'Mykonos', country: 'Greece', lat: 37.45, lng: 25.33 },
+  { id: 'sydney', name: 'Sydney', country: 'Australia', lat: -33.87, lng: 151.21 },
 ];
 export const CITY_INDEX = Object.fromEntries(CITIES.map(c => [c.id, c]));
 

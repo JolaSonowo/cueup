@@ -1,6 +1,7 @@
 /* Pages. Each view fetches what it needs and returns { title, html, after? }. */
 import { GENRES, GENRE_INDEX, CITIES, CITY_INDEX, nearestCity, userArt, mixArt } from './shared.js';
 import { api, session, setMe, uploadFile } from './api.js';
+import * as Theme from './theme.js';
 import { remember, continueList, player, currentTime } from './player.js';
 import {
   $, $$, esc, icon, cover, avatar, wave, fmtTime, fmtDur, fmtCount, timeAgo, cityName, genreName,
@@ -19,7 +20,7 @@ export function mixRows(list, { owner = false } = {}) {
   return `<div class="list">${list.map(m => `
     <div class="lrow" data-mix-id="${m.id}">
       <div class="lrow-cover">${cover(m, 'sm')}<button class="lrow-play" data-play="${m.id}" aria-label="Play ${esc(m.title)}">${icon('play')}</button></div>
-      <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small ellipsis">${userLink(m.dj)} · ${esc(genreName(m.genre))}</div></div>
+      <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small ellipsis">${userLink(m.dj)} · <a href="/genre/${m.genre}">${esc(genreName(m.genre))}</a></div></div>
       <div class="lrow-stat dim small">${icon('plays')}${fmtCount(m.plays)}</div>
       <div class="lrow-stat dim small">${fmtTime(m.duration)}</div>
       ${owner ? `<a class="icon-btn sm" href="/studio/edit/${m.id}" aria-label="Edit">${icon('edit')}</a>` : likeBtn(m, 'compact')}
@@ -759,6 +760,13 @@ export async function viewSettings() {
         </section>
       </form>
       <section class="form-card narrow">
+        <h2>Appearance</h2>
+        <div class="seg theme-seg" role="radiogroup" aria-label="Theme">
+          ${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light'], ['auto', 'settings', 'Auto']].map(([k, ic, l]) => `<button type="button" role="radio" aria-checked="${Theme.getPref() === k}" class="${Theme.getPref() === k ? 'on' : ''}" data-theme-pref="${k}">${icon(ic)}${l}</button>`).join('')}
+        </div>
+        <p class="dim small">Auto follows your device’s setting.</p>
+      </section>
+      <section class="form-card narrow">
         <h2>DJ profile</h2>
         ${me.dj ? `<p class="dim">Manage your mixes, bookings and upcoming sets in the Studio.</p><div class="cta-row"><a class="btn primary" href="/studio">Open Studio</a><a class="btn" href="/studio/profile">Edit DJ profile</a></div>`
           : `<p class="dim">DJ? Turn on a DJ profile to upload mixes and get booked. You keep everything you’ve hearted and followed.</p><button class="btn primary" data-become-dj>${icon('disc')}Become a DJ</button>`}
@@ -771,6 +779,12 @@ export async function viewSettings() {
     after(root) {
       bindChips(root);
       bindLocate(root);
+      root.addEventListener('click', e => {
+        const b = e.target.closest('[data-theme-pref]');
+        if (!b) return;
+        Theme.setPref(b.dataset.themePref);
+        for (const x of $$('[data-theme-pref]', root)) { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }
+      });
       const form = $('#settings', root);
       form.addEventListener('submit', async e => {
         e.preventDefault();
@@ -819,7 +833,7 @@ export async function viewStudio() {
             ${r.mixes.length ? `<div class="list">${r.mixes.map(m => `
               <div class="lrow" data-mix-id="${m.id}">
                 <div class="lrow-cover">${cover(m, 'sm')}${m.status === 'live' ? `<button class="lrow-play" data-play="${m.id}" aria-label="Play">${icon('play')}</button>` : ''}</div>
-                <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `${esc(genreName(m.genre))} · ${timeAgo(m.createdAt)}` : '<span class="tag warn">Draft: audio missing</span>'}</div></div>
+                <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `<a href="/genre/${m.genre}">${esc(genreName(m.genre))}</a> · ${timeAgo(m.createdAt)}` : '<span class="tag warn">Draft: audio missing</span>'}</div></div>
                 <div class="lrow-stat dim small">${icon('plays')}${fmtCount(m.plays)}</div>
                 <div class="lrow-stat dim small">${icon('heart')}${fmtCount(m.likes)}</div>
                 <div class="lrow-stat dim small">${icon('comment')}${fmtCount(m.comments)}</div>

@@ -32,20 +32,28 @@ let db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) :
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10);
 
+// Upgrades. If nobody has signed up yet, just rebuild the demo world from the latest seed.
+const SEED_VERSION = 3;
+if ((db.version || 1) < SEED_VERSION && db.users.every(u => u.demo)) db = seed();
 // v1 stored "gigs" on DJ profiles; v2 has first-class events with RSVPs.
 if ((db.version || 1) < 2) {
-  if (db.users.every(u => u.demo)) db = seed();
-  else {
-    db.events = []; db.rsvps = [];
-    for (const u of db.users) {
-      for (const g of u.dj?.gigs || []) {
-        const id = crypto.randomBytes(8).toString('base64url');
-        db.events.push({ id, title: `${u.name} live`, hostId: u.id, lineup: [u.id], genre: u.dj.genres[0] || 'house', date: g.date, time: '22:00', venue: g.venue, city: g.city, ...venueCoords(g.city, id), price: '', link: g.link || '', description: '', baseGoing: 0, demo: !!g.demo, createdAt: Date.now() });
-      }
-      if (u.dj) delete u.dj.gigs;
+  db.events = []; db.rsvps = [];
+  for (const u of db.users) {
+    for (const g of u.dj?.gigs || []) {
+      const id = crypto.randomBytes(8).toString('base64url');
+      db.events.push({ id, title: `${u.name} live`, hostId: u.id, lineup: [u.id], genre: u.dj.genres[0] || 'house', date: g.date, time: '22:00', venue: g.venue, city: g.city, ...venueCoords(g.city, id), price: '', link: g.link || '', description: '', baseGoing: 0, demo: !!g.demo, createdAt: Date.now() });
     }
-    db.version = 2;
+    if (u.dj) delete u.dj.gigs;
   }
+  db.version = 2;
+}
+// v3 retired Lo-Fi in favour of club genres; move anything tagged with it to Deep House.
+if ((db.version || 1) < 3) {
+  const fix = g => (g === 'lofi' ? 'deep-house' : g);
+  for (const m of db.mixes) m.genre = fix(m.genre);
+  for (const e of db.events) e.genre = fix(e.genre);
+  for (const u of db.users) { u.genres = [...new Set(u.genres.map(fix))]; if (u.dj) u.dj.genres = [...new Set(u.dj.genres.map(fix))]; }
+  db.version = 3;
 }
 // Keep demo events in the future so the Events page never goes empty.
 for (const e of db.events) while (e.demo && e.date < todayStr()) e.date = addDays(e.date, 28);

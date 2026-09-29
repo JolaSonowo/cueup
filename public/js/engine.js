@@ -231,12 +231,41 @@ const STYLES = {
     chords: { timbre: 'keys', ext: true, pats: ['x.......x.......', 'x...............'] },
     lead: { timbre: 'pluck', chance: 0.5, pats: ['...x.......x....'] },
   },
-  lofi: {
-    swing: 0.18,
-    drums: { kick: ['x......x..x.....', 'x.....x...x.....'], rim: ['....x.......x...'], hat: ['x.xox.x.x.xox.x.', 'x.x.x.x.x.x.x.x.'], crackle: ['xxxxxxxxxxxxxxxx'] },
-    bass: { type: 'sub', max: 8, pats: ['x.......x.......', 'x.....x...x.....'] },
-    chords: { timbre: 'keys', ext: true, pats: ['x...............', 'x.......x.......'] },
-    lead: { timbre: 'marimba', chance: 0.6, pats: ['...x.......x....', '..x...x.......x.'] },
+  'tech-house': {
+    swing: 0.08, barsPerChord: 2,
+    progs: [[0, 0, 0, 0], [0, 0, 5, 5], [0, 0, 3, 3]],
+    drums: { kick: ['x...x...x...x...'], clap: ['....x.......x...'], ohat: ['..x...x...x...x.'], shaker: ['oxoxoxoxoxoxoxox'], rim: ['...x..x.......x.', '......x..x......'] },
+    bass: { type: 'saw', oct: 12, max: 1, pats: ['.x.x.xx..x.x.xx.', 'x.xx.x.xx.xx.x.x', '..xx..x...xx..x.'] },
+    chords: { timbre: 'stab', pats: ['......x.........', '..........x.....'] },
+    lead: { timbre: 'acid', chance: 0.35, pats: ['..x...x...x..x..'] },
+  },
+  'melodic-techno': {
+    swing: 0, barsPerChord: 2,
+    progs: [[0, 5, 2, 6], [0, 3, 5, 4], [0, 6, 5, 3]],
+    drums: { kick: ['x...x...x...x...'], clap: ['....x.......x...'], hat: ['oxoxoxoxoxoxoxox'], ohat: ['..x...x...x...x.'] },
+    bass: { type: 'sub', max: 1, pats: ['.xxx.xxx.xxx.xxx', '..xx..xx..xx..xx'] },
+    chords: { timbre: 'pad', pats: ['x...............'] },
+    lead: { timbre: 'pluck', chance: 0.95, pats: ['x.x.x.x.x.x.x.x.', 'x..x..x.x..x..x.'] },
+  },
+  'deep-house': {
+    swing: 0.06,
+    drums: { kick: ['x...x...x...x...'], rim: ['....x.......x...'], hat: ['..x...x...x...x.'], shaker: ['.o.o.o.o.o.o.o.o'] },
+    bass: { type: 'sub', max: 3, pats: ['x..x..x...x..x..', 'x.....x...x..x..'] },
+    chords: { timbre: 'keys', ext: true, pats: ['..x..x....x..x..', 'x.....x.........'] },
+  },
+  ukg: {
+    swing: 0.22,
+    drums: { kick: ['x.........x.....', 'x......x..x.....'], snare: ['....x.......x...'], hat: ['x.xox.xox.xox.xo'], shaker: ['.o.o.o.o.o.o.o.o'], rim: ['......x.......x.'] },
+    bass: { type: 'sub', max: 3, pats: ['x..x....x..x..x.', 'x.....x...x.x...'] },
+    chords: { timbre: 'stab', ext: true, pats: ['x..x..x.........', '...x.....x..x...'] },
+    lead: { timbre: 'pluck', chance: 0.4, pats: ['..x...x.....x...'] },
+  },
+  disco: {
+    swing: 0.05,
+    drums: { kick: ['x...x...x...x...'], clap: ['....x.......x...'], ohat: ['..x...x...x...x.'], hat: ['oxoxoxoxoxoxoxox'], conga: ['..x.o...x.x.o...'] },
+    bass: { type: 'saw', oct: 12, max: 1, pats: ['xoxoxoxoxoxoxoxo', 'x.o.x.o.x.o.x.o.'] },
+    chords: { timbre: 'stab', pats: ['x..x..x...x..x..', '..x...x...x...x.'] },
+    lead: { timbre: 'pluck', chance: 0.6, pats: ['x.x...x.x...x...'] },
   },
 };
 const DEFAULT_PROGS = [[0, 5, 2, 6], [0, 3, 6, 2], [0, 6, 5, 6], [0, 4, 5, 3], [0, 0, 3, 3], [5, 6, 0, 0], [0, 3, 0, 4]];
