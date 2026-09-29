@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { GENRES, GENRE_INDEX, CITY_INDEX, distanceKm, rng, pick } from '../public/js/shared.js';
+import { GENRES, GENRE_INDEX, CITY_INDEX, distanceKm, venueCoords, rng, pick } from '../public/js/shared.js';
 import { seed } from './seed.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,13 +27,28 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(COVER_DIR, { recursive: true });
-const db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : seed();
+let db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : seed();
 
-// Keep demo gigs in the future so "Parties near you" never goes empty.
-const today = new Date().toISOString().slice(0, 10);
-for (const u of db.users) for (const g of u.dj?.gigs || []) {
-  while (g.demo && g.date < today) g.date = new Date(Date.parse(g.date) + 28 * DAY).toISOString().slice(0, 10);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const addDays = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10);
+
+// v1 stored "gigs" on DJ profiles; v2 has first-class events with RSVPs.
+if ((db.version || 1) < 2) {
+  if (db.users.every(u => u.demo)) db = seed();
+  else {
+    db.events = []; db.rsvps = [];
+    for (const u of db.users) {
+      for (const g of u.dj?.gigs || []) {
+        const id = crypto.randomBytes(8).toString('base64url');
+        db.events.push({ id, title: `${u.name} live`, hostId: u.id, lineup: [u.id], genre: u.dj.genres[0] || 'house', date: g.date, time: '22:00', venue: g.venue, city: g.city, ...venueCoords(g.city, id), price: '', link: g.link || '', description: '', baseGoing: 0, demo: !!g.demo, createdAt: Date.now() });
+      }
+      if (u.dj) delete u.dj.gigs;
+    }
+    db.version = 2;
+  }
 }
+// Keep demo events in the future so the Events page never goes empty.
+for (const e of db.events) while (e.demo && e.date < todayStr()) e.date = addDays(e.date, 28);
 
 let saveTimer;
 function flush() {
@@ -137,8 +152,8 @@ function pubDj(u, c, me) {
 function meFull(u) {
   return {
     ...miniUser(u), email: u.email, genres: u.genres, onboarded: !!u.onboarded,
-    dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, gigs: u.dj.gigs } : null,
-    following: [...followingSet(u)], liked: [...likedSet(u)], demo: !!u.demo,
+    dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable } : null,
+    following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId), demo: !!u.demo,
   };
 }
 
@@ -158,13 +173,6 @@ function presenceOf(u) {
   return last ? { mixId: last.mixId, at: last.at, live: false } : null;
 }
 
-function upcomingGigs() {
-  const out = [];
-  const limit = new Date(now() + 60 * DAY).toISOString().slice(0, 10);
-  for (const u of db.users) for (const g of u.dj?.gigs || []) if (g.date >= today && g.date <= limit) out.push({ ...g, dj: miniUser(u) });
-  return out.sort((a, b) => a.date.localeCompare(b.date));
-}
-
 function djsNear(cityId, c, me, limit = 12) {
   const here = CITY_INDEX[cityId];
   return db.users.filter(u => u.dj && u.id !== me?.id)
@@ -173,76 +181,113 @@ function djsNear(cityId, c, me, limit = 12) {
     .slice(0, limit);
 }
 
-function gigsNear(cityId, limit = 10) {
-  const here = CITY_INDEX[cityId];
-  return upcomingGigs().map(g => ({ ...g, km: Math.round(distanceKm(here, CITY_INDEX[g.city])) }))
-    .sort((a, b) => (a.km > 150) - (b.km > 150) || a.date.localeCompare(b.date) || a.km - b.km)
-    .slice(0, limit);
-}
-
 const trending = c => liveMixes().map(m => ({ m, s: m.plays * Math.exp(-(now() - m.createdAt) / (30 * DAY)) }))
   .sort((a, b) => b.s - a.s).map(x => pubMix(x.m, c));
 const fresh = c => liveMixes().sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c));
 
+/* ---------- events ---------- */
+
+function friendIdsOf(me) {
+  const following = followingSet(me);
+  return new Set(db.users.filter(u => following.has(u.id) && !u.dj).map(u => u.id));
+}
+
+// Shared context so serializing many events doesn't recount everything per event.
+function eventCtx(me, cityId) {
+  const counts = {};
+  for (const x of db.rsvps) counts[x.eventId] = (counts[x.eventId] || 0) + 1;
+  return {
+    counts, friends: me ? friendIdsOf(me) : new Set(),
+    mine: new Set(me ? db.rsvps.filter(x => x.userId === me.id).map(x => x.eventId) : []),
+    here: CITY_INDEX[cityId] || CITY_INDEX[me?.city] || CITY_INDEX.london,
+  };
+}
+
+function pubEvent(e, x, { full = false } = {}) {
+  const friendsGoing = db.rsvps.filter(r => r.eventId === e.id && x.friends.has(r.userId)).map(r => userById(r.userId)).filter(Boolean).slice(0, 5).map(miniUser);
+  const host = userById(e.hostId);
+  return {
+    id: e.id, title: e.title, date: e.date, time: e.time, venue: e.venue, city: e.city, lat: e.lat, lng: e.lng, genre: e.genre,
+    price: e.price, link: e.link, description: full ? e.description : undefined,
+    host: host ? miniUser(host) : null, lineup: e.lineup.map(userById).filter(Boolean).map(miniUser),
+    going: (e.baseGoing || 0) + (x.counts[e.id] || 0), friendsGoing, rsvp: x.mine.has(e.id),
+    km: Math.round(distanceKm(x.here, e)),
+  };
+}
+
+const byDateTime = (a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time);
+
+function dateRange(when) {
+  const t = todayStr();
+  if (when === 'week') return [t, addDays(t, 7)];
+  if (when === 'month') return [t, addDays(t, 30)];
+  if (when === 'weekend') {
+    const dow = new Date(t + 'T12:00:00Z').getUTCDay(); // 0 Sun … 6 Sat
+    if (dow === 0) return [t, t];
+    if (dow === 6) return [t, addDays(t, 1)];
+    return [addDays(t, 5 - dow), addDays(t, 7 - dow)];
+  }
+  return [t, addDays(t, 90)];
+}
+
+function eventInput(b) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) fail(400, 'Pick a date');
+  if (b.date < todayStr()) fail(400, 'Pick a date in the future');
+  if (!/^\d{2}:\d{2}$/.test(b.time || '')) fail(400, 'Pick a start time');
+  return {
+    title: str(b.title, 80, 1), date: b.date, time: b.time, venue: str(b.venue, 80, 1), city: validCity(b.city),
+    genre: GENRE_INDEX[b.genre] ? b.genre : fail(400, 'Pick a genre'), price: str(b.price, 30), link: urlOrEmpty(b.link), description: str(b.description, 1000),
+  };
+}
+function ownEvent(me, id) {
+  const e = db.events.find(x => x.id === id) || fail(404, 'Event not found');
+  if (e.hostId !== requireDj(me).id) fail(403, 'Not your event');
+  return e;
+}
+
+/* ---------- friends activity ---------- */
+
+function friendActivity(me, c) {
+  return db.users.filter(u => friendIdsOf(me).has(u.id)).map(u => ({ user: miniUser(u), p: presenceOf(u) })).filter(x => x.p)
+    .sort((a, b) => b.p.live - a.p.live || b.p.at - a.p.at).slice(0, 30)
+    .map(({ user, p }) => ({ user, live: p.live, at: p.at, mix: mixById(p.mixId) && pubMix(mixById(p.mixId), c) }))
+    .filter(x => x.mix);
+}
+
 /* ---------- personalised home ---------- */
 
+// Deliberately short: picks, new from follows, and a small preview of what's on nearby.
 function homeFor(me) {
   const c = counts();
   const following = followingSet(me);
   const liked = likedSet(me);
-  const friends = db.users.filter(u => following.has(u.id) && !u.dj);
-  const friendIds = new Set(friends.map(f => f.id));
+  const friendIds = friendIdsOf(me);
   const myPlays = db.plays.filter(p => p.userId === me.id);
   const played = new Set(myPlays.map(p => p.mixId));
-  const city = CITY_INDEX[me.city];
 
   const gw = {};
   for (const g of me.genres) gw[g] = (gw[g] || 0) + 3;
   for (const id of liked) { const m = mixById(id); if (m) gw[m.genre] = (gw[m.genre] || 0) + 1; }
   for (const p of myPlays) { const m = mixById(p.mixId); if (m) gw[m.genre] = (gw[m.genre] || 0) + 0.3; }
-
   const friendLikes = {};
-  for (const l of db.likes) if (friendIds.has(l.userId)) (friendLikes[l.mixId] ||= []).push(l.userId);
+  for (const l of db.likes) if (friendIds.has(l.userId)) friendLikes[l.mixId] = (friendLikes[l.mixId] || 0) + 1;
 
-  const score = m => (gw[m.genre] || 0) + (following.has(m.djId) ? 3 : 0) + (friendLikes[m.id]?.length || 0) * 1.5
+  const score = m => (gw[m.genre] || 0) + (following.has(m.djId) ? 3 : 0) + (friendLikes[m.id] || 0) * 1.5
     + Math.log10(1 + m.plays) * 0.6 + 3 * Math.exp(-(now() - m.createdAt) / (14 * DAY))
     - (played.has(m.id) ? 2.5 : 0) - (liked.has(m.id) ? 1 : 0) + (m.djId === me.id ? -10 : 0);
   const live = liveMixes();
-  const sections = [];
 
-  const activity = friends.map(u => ({ user: miniUser(u), p: presenceOf(u) })).filter(x => x.p)
-    .sort((a, b) => b.p.live - a.p.live || b.p.at - a.p.at).slice(0, 12)
-    .map(({ user, p }) => ({ user, live: p.live, at: p.at, mix: mixById(p.mixId) && pubMix(mixById(p.mixId), c) }))
-    .filter(x => x.mix);
-  sections.push({ id: 'friends', type: 'friends', title: 'Friends are listening to', items: activity });
+  const x = eventCtx(me);
+  const [from, to] = dateRange('month');
+  const soon = db.events.filter(e => e.date >= from && e.date <= to).map(e => pubEvent(e, x));
+  const near = soon.filter(e => e.km < 150).sort(byDateTime);
 
-  const fromFollowed = live.filter(m => following.has(m.djId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 8);
-  sections.push({ id: 'following', type: 'feed', title: 'New from DJs you follow', items: fromFollowed.map(m => pubMix(m, c, { full: true })) });
-
-  const picked = live.map(m => ({ m, s: score(m) })).sort((a, b) => b.s - a.s).slice(0, 14).map(x => pubMix(x.m, c));
-  sections.push({ id: 'for-you', type: 'mixes', title: 'Picked for you', subtitle: 'Based on your genres, hearts and follows', items: picked });
-
-  sections.push({ id: 'djs-near', type: 'djs', title: `DJs near ${city.name}`, subtitle: 'Book them for your next party', items: djsNear(me.city, c, me) });
-  sections.push({ id: 'gigs', type: 'gigs', title: `Parties near ${city.name}`, items: gigsNear(me.city) });
-
-  const hearted = Object.entries(friendLikes).sort((a, b) => b[1].length - a[1].length).slice(0, 12)
-    .map(([id, users]) => mixById(id)).filter(m => m && isLive(m))
-    .map(m => ({ ...pubMix(m, c), friends: friendLikes[m.id].slice(0, 3).map(id => miniUser(userById(id))) }));
-  sections.push({ id: 'friends-hearts', type: 'mixes', title: 'Your friends are hearting', items: hearted });
-
-  const topGenre = Object.entries(gw).sort((a, b) => b[1] - a[1])[0]?.[0];
-  if (topGenre) sections.push({ id: 'genre', type: 'mixes', title: `Because you like ${GENRE_INDEX[topGenre].name}`, link: `/genre/${topGenre}`, items: live.filter(m => m.genre === topGenre).sort((a, b) => b.plays - a.plays).map(m => pubMix(m, c)) });
-
-  const local = live.filter(m => { const d = userById(m.djId); return d && distanceKm(city, CITY_INDEX[d.city]) < 300; }).sort((a, b) => b.plays - a.plays);
-  sections.push({ id: 'local', type: 'mixes', title: `Hot in ${city.name}`, subtitle: 'Mixes from local DJs', items: local.map(m => pubMix(m, c)) });
-
-  const suggestedFriends = db.users.filter(u => !u.dj && u.id !== me.id && !following.has(u.id))
-    .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
-    .sort((a, b) => b.s - a.s).slice(0, 6).map(x => ({ ...miniUser(x.u), genres: x.u.genres }));
-  sections.push({ id: 'people', type: 'people', title: 'People you might know', items: suggestedFriends });
-
-  sections.push({ id: 'trending', type: 'mixes', title: 'Trending on Cueup', items: trending(c).slice(0, 14) });
-  return { sections: sections.filter(s => s.items.length) };
+  return {
+    city: me.city,
+    picked: live.map(m => ({ m, s: score(m) })).sort((a, b) => b.s - a.s).slice(0, 12).map(v => pubMix(v.m, c)),
+    following: live.filter(m => following.has(m.djId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12).map(m => pubMix(m, c)),
+    events: (near.length ? near : soon.sort((a, b) => a.km - b.km)).slice(0, 3),
+  };
 }
 
 /* ---------- http plumbing ---------- */
@@ -324,7 +369,7 @@ route('POST', '/api/signup', async ({ req, res }) => {
   const u = {
     id: newId(), handle: uniqueHandle(name), name, email, ...hashPassword(b.password), city: validCity(b.city),
     genres: [], onboarded: false, createdAt: now(),
-    dj: b.isDj ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' }, gigs: [] } : null,
+    dj: b.isDj ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } } : null,
   };
   db.users.push(u);
   startSession(res, u);
@@ -364,7 +409,7 @@ route('PATCH', '/api/me', async ({ req, me }) => {
     if (me.dj && !me.dj.genres.length) me.dj.genres = me.genres.slice(0, 4);
   }
   if ('onboarded' in b) me.onboarded = !!b.onboarded;
-  if (b.becomeDj && !me.dj) me.dj = { bio: '', genres: me.genres.slice(0, 3), bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' }, gigs: [] };
+  if (b.becomeDj && !me.dj) me.dj = { bio: '', genres: me.genres.slice(0, 3), bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } };
   if (b.dj && me.dj) {
     const d = b.dj;
     if ('bio' in d) me.dj.bio = str(d.bio, 600);
@@ -375,18 +420,12 @@ route('PATCH', '/api/me', async ({ req, me }) => {
       if (booking && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(booking) && !/^https?:\/\//.test(booking)) fail(400, 'Booking contact must be an email or a link');
       me.dj.links = { booking, instagram: urlOrEmpty(d.links.instagram), soundcloud: urlOrEmpty(d.links.soundcloud), website: urlOrEmpty(d.links.website) };
     }
-    if (Array.isArray(d.gigs)) {
-      me.dj.gigs = d.gigs.slice(0, 20).map(g => {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(g.date || '')) fail(400, 'Each set needs a date');
-        return { id: g.id || newId(), date: g.date, venue: str(g.venue, 60, 1), city: validCity(g.city), link: urlOrEmpty(g.link) };
-      }).sort((a, b) => a.date.localeCompare(b.date));
-    }
   }
   save();
   return { user: meFull(me) };
 });
 
-route('GET', '/api/home', ({ me }) => (me ? homeFor(me) : { sections: [] }));
+route('GET', '/api/home', ({ me }) => homeFor(requireUser(me)));
 
 route('GET', '/api/explore', ({ me }) => {
   const c = counts();
@@ -394,7 +433,10 @@ route('GET', '/api/explore', ({ me }) => {
   return {
     trending: trending(c).slice(0, 16), fresh: fresh(c).slice(0, 16), djs,
     genres: GENRES.map(g => ({ id: g.id, count: liveMixes().filter(m => m.genre === g.id).length })),
-    gigs: upcomingGigs().slice(0, 12),
+    city: me?.city || null,
+    local: me ? liveMixes().filter(m => { const d = userById(m.djId); return d && distanceKm(CITY_INDEX[me.city], CITY_INDEX[d.city]) < 300; }).sort((a, b) => b.plays - a.plays).slice(0, 16).map(m => pubMix(m, c)) : [],
+    djsNear: me ? djsNear(me.city, c, me, 16) : [],
+    upcoming: db.events.filter(e => e.date >= todayStr()).length,
   };
 });
 
@@ -408,9 +450,90 @@ route('GET', '/api/genre/:id', ({ params, me }) => {
   };
 });
 
-route('GET', '/api/nearby', ({ url, me }) => {
+route('GET', '/api/events', ({ url, me }) => {
   const city = CITY_INDEX[url.searchParams.get('city')] ? url.searchParams.get('city') : me?.city || 'london';
-  return { city, djs: djsNear(city, counts(), me, 30), gigs: gigsNear(city, 30) };
+  const genre = GENRE_INDEX[url.searchParams.get('genre')] ? url.searchParams.get('genre') : null;
+  const [from, to] = dateRange(url.searchParams.get('when'));
+  const x = eventCtx(me, city);
+  const events = db.events.filter(e => e.date >= from && e.date <= to && (!genre || e.genre === genre)).map(e => pubEvent(e, x)).sort(byDateTime);
+  return { city, from, to, events };
+});
+
+route('GET', '/api/events/:id', ({ params, me }) => {
+  const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  const x = eventCtx(me, e.city);
+  const c = counts();
+  return {
+    event: pubEvent(e, x, { full: true }),
+    lineup: e.lineup.map(userById).filter(u => u?.dj).map(u => pubDj(u, c, me)),
+    goingSample: db.rsvps.filter(r => r.eventId === e.id).slice(-8).map(r => userById(r.userId)).filter(Boolean).map(miniUser),
+    more: db.events.filter(o => o.id !== e.id && o.date >= todayStr() && distanceKm(e, o) < 150).map(o => pubEvent(o, x)).sort(byDateTime).slice(0, 4),
+    own: me?.id === e.hostId,
+  };
+});
+
+route('POST', '/api/events', async ({ req, me }) => {
+  requireDj(me);
+  const input = eventInput(await readJson(req));
+  const id = newId();
+  const e = { id, hostId: me.id, lineup: [me.id], ...input, ...venueCoords(input.city, id + input.venue), baseGoing: 0, createdAt: now() };
+  db.events.push(e);
+  save();
+  return { event: pubEvent(e, eventCtx(me)) };
+});
+
+route('PATCH', '/api/events/:id', async ({ req, params, me }) => {
+  const e = ownEvent(me, params.id);
+  const input = eventInput(await readJson(req));
+  const moved = input.city !== e.city || input.venue !== e.venue;
+  Object.assign(e, input, moved ? venueCoords(input.city, e.id + input.venue) : {});
+  save();
+  return { event: pubEvent(e, eventCtx(me)) };
+});
+
+route('DELETE', '/api/events/:id', ({ params, me }) => {
+  const e = ownEvent(me, params.id);
+  db.events = db.events.filter(x => x !== e);
+  db.rsvps = db.rsvps.filter(r => r.eventId !== e.id);
+  save();
+  return { ok: true };
+});
+
+route('POST', '/api/events/:id/rsvp', ({ params, me }) => {
+  requireUser(me);
+  const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  if (!db.rsvps.some(r => r.userId === me.id && r.eventId === e.id)) db.rsvps.push({ userId: me.id, eventId: e.id, at: now() });
+  save();
+  return { rsvp: true, going: pubEvent(e, eventCtx(me)).going };
+});
+route('DELETE', '/api/events/:id/rsvp', ({ params, me }) => {
+  requireUser(me);
+  const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  db.rsvps = db.rsvps.filter(r => !(r.userId === me.id && r.eventId === e.id));
+  save();
+  return { rsvp: false, going: pubEvent(e, eventCtx(me)).going };
+});
+
+route('GET', '/api/friends', ({ me }) => {
+  requireUser(me);
+  const c = counts();
+  const friendIds = friendIdsOf(me);
+  const following = followingSet(me);
+  const friendLikes = {};
+  for (const l of db.likes) if (friendIds.has(l.userId)) (friendLikes[l.mixId] ||= []).push(l.userId);
+  const x = eventCtx(me);
+  const t = todayStr();
+  return {
+    count: friendIds.size,
+    listening: friendActivity(me, c),
+    goingOut: db.events.filter(e => e.date >= t && db.rsvps.some(r => r.eventId === e.id && friendIds.has(r.userId))).map(e => pubEvent(e, x)).sort(byDateTime).slice(0, 12),
+    hearting: Object.entries(friendLikes).sort((a, b) => b[1].length - a[1].length).slice(0, 14)
+      .map(([id]) => mixById(id)).filter(m => m && isLive(m))
+      .map(m => ({ ...pubMix(m, c), friends: friendLikes[m.id].slice(0, 3).map(id => miniUser(userById(id))) })),
+    suggestions: db.users.filter(u => !u.dj && u.id !== me.id && !following.has(u.id))
+      .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
+      .sort((a, b) => b.s - a.s).slice(0, 8).map(v => miniUser(v.u)),
+  };
 });
 
 route('GET', '/api/mixes/:id', ({ params, me }) => {
@@ -562,13 +685,15 @@ route('GET', '/api/users/:handle', ({ params, me }) => {
     user: {
       ...miniUser(u), genres: u.genres, followers: followerCount(u, c), followingCount: c.following[u.id] || 0,
       isFollowing: isFollowing(me, u), followsYou: !!me && db.follows.some(f => f.from === u.id && f.to === me.id), own,
-      dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, gigs: u.dj.gigs.filter(g => g.date >= today) } : null,
+      dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable } : null,
     },
     listening: p && p.live && mixById(p.mixId) ? pubMix(mixById(p.mixId), c) : null,
     mixes: u.dj ? db.mixes.filter(m => m.djId === u.id && (isLive(m) || own)).sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c)) : [],
     recent, hearted,
     followingDjs: followingUsers.filter(x => x.dj).slice(0, 20).map(x => pubDj(x, c, me)),
     friends: followingUsers.filter(x => !x.dj).slice(0, 20).map(miniUser),
+    events: db.events.filter(e => e.date >= todayStr() && e.lineup.includes(u.id)).sort(byDateTime).map(e => pubEvent(e, eventCtx(me))),
+    goingTo: db.rsvps.filter(r => r.userId === u.id).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 8).map(e => pubEvent(e, eventCtx(me))),
   };
 });
 
@@ -640,6 +765,7 @@ route('GET', '/api/studio', ({ me }) => {
       followers: followerCount(me, c), comments: mixes.reduce((s, m) => s + m.comments, 0),
     },
     mixes,
+    events: db.events.filter(e => e.hostId === me.id).sort(byDateTime).map(e => ({ ...pubEvent(e, eventCtx(me)), past: e.date < todayStr() })),
     recentComments: db.comments.filter(x => mine.some(m => m.id === x.mixId)).sort((a, b) => b.at - a.at).slice(0, 8)
       .map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }), mixTitle: mixById(x.mixId).title })),
   };

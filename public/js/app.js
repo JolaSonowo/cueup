@@ -15,7 +15,10 @@ const guestOnly = view => args => (session.me ? { redirect: '/' } : view(args));
 const ROUTES = [
   [/^\/$/, () => (!session.me ? V.viewLanding() : session.me.onboarded ? V.viewHome() : { redirect: '/welcome' })],
   [/^\/explore$/, V.viewExplore],
-  [/^\/nearby$/, V.viewNearby],
+  [/^\/events$/, V.viewEvents],
+  [/^\/event\/([^/]+)$/, a => V.viewEvent({ ...a, id: decodeURIComponent(a.m[1]) })],
+  [/^\/friends$/, V.viewFriends],
+  [/^\/nearby$/, () => ({ redirect: '/events' })],
   [/^\/search$/, V.viewSearch],
   [/^\/genre\/([\w-]+)$/, a => V.viewGenre({ ...a, id: a.m[1] })],
   [/^\/mix\/([^/]+)$/, a => V.viewMix({ ...a, id: decodeURIComponent(a.m[1]) })],
@@ -28,6 +31,8 @@ const ROUTES = [
   [/^\/studio$/, needUser(V.viewStudio)],
   [/^\/studio\/upload$/, needUser(V.viewUpload)],
   [/^\/studio\/profile$/, needUser(V.viewDjProfile)],
+  [/^\/studio\/event\/new$/, needUser(a => V.viewEventForm({ ...a, id: null }))],
+  [/^\/studio\/event\/([^/]+)$/, needUser(a => V.viewEventForm({ ...a, id: decodeURIComponent(a.m[1]) }))],
   [/^\/studio\/edit\/([^/]+)$/, needUser(a => V.viewEditMix({ ...a, id: decodeURIComponent(a.m[1]) }))],
 ];
 
@@ -61,6 +66,9 @@ async function render() {
   }
   if (seq !== renderSeq) return;
   if (out.redirect) return go(out.redirect, { replace: true });
+  // Let the previous page tear down things like maps before its DOM goes away.
+  for (const fn of view._cleanup || []) { try { fn(); } catch { /* already gone */ } }
+  view._cleanup = [];
   view.innerHTML = out.html;
   view.classList.remove('loading');
   view.removeAttribute('aria-busy');
@@ -75,7 +83,8 @@ async function render() {
 window.addEventListener('popstate', render);
 
 function setActiveNav(path) {
-  const key = path === '/' ? 'home' : path.split('/')[1];
+  const first = path === '/' ? 'home' : path.split('/')[1];
+  const key = { event: 'events', genre: 'explore' }[first] || first;
   for (const a of $$('[data-nav]')) a.classList.toggle('active', a.dataset.nav === key);
 }
 
@@ -92,7 +101,7 @@ export function renderChrome() {
          <div class="menu" id="menu" role="menu" hidden>
            <div class="menu-head">${avatar(me, 'md')}<div><strong>${esc(me.name)}</strong><div class="dim small">@${esc(me.handle)}${me.dj ? ' · DJ' : ''}</div></div></div>
            <a role="menuitem" href="/u/${esc(me.handle)}">${icon('user')}Your profile</a>
-           ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a>` : `<button role="menuitem" data-become-dj>${icon('disc')}Become a DJ</button>`}
+           ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a>` : ''}
            <a role="menuitem" href="/library">${icon('library')}Library</a>
            <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
            <button role="menuitem" data-logout>${icon('logout')}Log out</button>
@@ -156,6 +165,29 @@ function paintFollows(userId, on) {
   }
 }
 
+async function toggleRsvp(id) {
+  if (!requireAuth('Save events you’re going to')) return;
+  const on = !session.going.has(id);
+  on ? session.going.add(id) : session.going.delete(id);
+  paintRsvp(id, on);
+  try {
+    const r = await api(`/api/events/${id}/rsvp`, { method: on ? 'POST' : 'DELETE' });
+    for (const el of $$(`strong[data-going="${CSS.escape(id)}"]`)) el.textContent = `${fmtCount(r.going)} going`;
+    toast(on ? 'You’re going. We’ve let your friends know.' : 'Removed from your plans');
+  } catch (err) {
+    on ? session.going.delete(id) : session.going.add(id);
+    paintRsvp(id, !on);
+    toast(err.message);
+  }
+}
+function paintRsvp(id, on) {
+  for (const b of $$(`[data-rsvp="${CSS.escape(id)}"]`)) {
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    b.innerHTML = on ? icon('check') + 'Going' : icon('plus') + 'I’m going';
+  }
+}
+
 async function share(path) {
   const url = location.origin + path;
   try {
@@ -198,13 +230,14 @@ async function becomeDj() {
 
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href]');
-  const act = e.target.closest('[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
+  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
 
   if (!e.target.closest('.menu-wrap')) closeMenu();
 
   // A link nested inside a clickable container wins; a button nested inside a link wins over the link.
   if (act && !(a && act !== a && act.contains(a))) {
     const d = act.dataset;
+    if (d.rsvp) { e.preventDefault(); toggleRsvp(d.rsvp); return; }
     if (d.play) { e.preventDefault(); playFrom(d.play, act); return; }
     if (d.playAll) {
       let ids = d.playAll.split(',');

@@ -1,10 +1,10 @@
 /* Pages. Each view fetches what it needs and returns { title, html, after? }. */
-import { GENRES, GENRE_INDEX, CITIES, nearestCity, userArt } from './shared.js';
+import { GENRES, GENRE_INDEX, CITIES, CITY_INDEX, nearestCity, userArt, mixArt } from './shared.js';
 import { api, session, setMe, uploadFile } from './api.js';
 import { remember, continueList, player, currentTime } from './player.js';
 import {
   $, $$, esc, icon, cover, avatar, wave, fmtTime, fmtDur, fmtCount, timeAgo, cityName, genreName,
-  userLink, likeBtn, followBtn, mixCard, feedCard, djCard, personCard, friendRow, gigCard, genreTile, rail, emptyState, toast,
+  userLink, likeBtn, followBtn, mixCard, djCard, personCard, friendRow, eventCard, eventRow, rsvpBtn, whenLabel, genreTile, rail, emptyState, toast,
 } from './ui.js';
 
 const hour = new Date().getHours();
@@ -67,90 +67,65 @@ export async function viewLanding() {
   const t = ex.trending;
   const heroCards = t.slice(0, 3).map((m, i) => `<div class="hero-card c${i}" data-href="/mix/${m.id}">${cover(m)}<div class="hero-card-meta"><strong>${esc(m.title)}</strong><span>${esc(m.dj.name)}</span></div></div>`).join('');
   return {
-    title: 'Cueup: DJ mixes, DJs and the parties near you',
+    title: 'Cueup: DJ mixes and parties near you',
     html: `<section class="landing-hero">
         <div class="lh-copy">
-          <span class="pill">${icon('spark')} Mixes from every scene</span>
+          <span class="pill">${icon('spark')} Free to listen</span>
           <h1>Cue up<br>your <em>night.</em></h1>
-          <p class="lede">Stream DJ mixes from every scene, follow the DJs you love, see what your friends are playing, and find DJs and parties near you.</p>
+          <p class="lede">Hour-long DJ mixes from every scene, and the parties happening near you. Press play, then go out.</p>
           <div class="cta-row">
             <a class="btn primary lg" href="/join">Start listening free</a>
-            <a class="btn lg" href="/join?dj=1">${icon('upload')}I’m a DJ</a>
+            <a class="btn lg" href="/explore">Browse mixes</a>
           </div>
-          ${session.demo ? `<p class="demo-line">Just looking? <button class="link" data-demo="listener">Try the demo</button> or <button class="link" data-demo="dj">see the DJ Studio</button>.</p>` : ''}
+          ${session.demo ? `<p class="demo-line">Just looking? <button class="link" data-demo="listener">Try the demo</button>, no sign-up needed.</p>` : ''}
         </div>
         <div class="lh-visual" aria-hidden="true">
           <div class="orbit"></div>
           ${heroCards}
-          <div class="float-card fc-friend">${avatar({ id: 'x1', name: 'Tolu' }, 'sm')}<div><strong>Tolu</strong> <span class="live-pill"><i></i>Live</span><br><span class="dim small">${esc(t[0]?.title || '')}</span></div></div>
-          <div class="float-card fc-near">${icon('pin')}<div><strong>${ex.djs.filter(d => d.bookable).length} DJs</strong> taking bookings<br><span class="dim small">near you, right now</span></div></div>
+          <div class="float-card fc-near">${icon('calendar')}<div><strong>${ex.upcoming} parties</strong> coming up<br><span class="dim small">find one near you</span></div></div>
         </div>
       </section>
       <section class="pillars">
-        <div class="pillar"><span class="pillar-icon">${icon('headphones')}</span><h3>Every mix, every scene</h3><p>Amapiano to techno, full sets with tracklists you can jump around in.</p></div>
-        <div class="pillar"><span class="pillar-icon">${icon('users')}</span><h3>Listen with your people</h3><p>See what friends are playing live, what they’re hearting, and comment on the exact moment the drop hits.</p></div>
-        <div class="pillar"><span class="pillar-icon">${icon('pin')}</span><h3>DJs and parties near you</h3><p>Find local DJs taking bookings, see where they’re playing next, and book them for your party.</p></div>
+        <div class="pillar"><span class="pillar-icon">${icon('headphones')}</span><h3>Just press play</h3><p>Full DJ sets in every genre. Skip to any track in the tracklist, and pick up where you left off.</p></div>
+        <div class="pillar"><span class="pillar-icon">${icon('calendar')}</span><h3>Find a party</h3><p>See what’s on near you on a map or a list, and who’s playing.</p></div>
+        <div class="pillar"><span class="pillar-icon">${icon('users')}</span><h3>Bring your friends</h3><p>Follow friends to see what they’re playing and where they’re going out.</p></div>
       </section>
-      ${mixRail('Trending now', t.slice(0, 12))}
-      <section class="section"><h2 class="sec-title">Find your sound</h2><div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div></section>
-      <section class="dj-pitch">
-        <div>
-          <span class="pill dark">For DJs</span>
-          <h2>Your mixes, your crowd, your bookings.</h2>
-          <ul class="ticks">
-            <li>${icon('check')}Upload full mixes with tracklists and cover art</li>
-            <li>${icon('check')}Build a following and hear from them in timestamped comments</li>
-            <li>${icon('check')}Show up in “DJs near you” and get booked for parties</li>
-            <li>${icon('check')}Post your upcoming sets so fans can find you</li>
-          </ul>
-          <a class="btn primary lg" href="/join?dj=1">Create your DJ profile</a>
-        </div>
-        <div class="pitch-grid">${ex.djs.slice(0, 6).map(d => `<a class="pitch-dj" href="/u/${esc(d.handle)}">${avatar(d, 'lg')}<strong>${esc(d.name)}</strong><span>${esc(cityName(d.city))}</span></a>`).join('')}</div>
+      ${mixRail('Popular right now', t.slice(0, 12))}
+      <section class="section"><h2 class="sec-title">Pick a sound</h2><div class="gtiles">${GENRES.map(g => genreTile(g)).join('')}</div></section>
+      <section class="dj-strip">
+        <div><strong>Are you a DJ?</strong><p class="dim">Upload your mixes, post your events and grow a following on Cueup.</p></div>
+        <div class="cta-row"><a class="btn sm" href="/join?dj=1">Join as a DJ</a>${session.demo ? '<button class="btn ghost sm" data-demo="dj">See the DJ demo</button>' : ''}</div>
       </section>
-      <footer class="site-foot"><div class="logo small"><span class="logo-mark"></span>cueup</div><p class="dim small">All DJs, mixes and venues in this demo are fictional.</p></footer>`,
+      <footer class="site-foot"><div class="logo small"><span class="logo-mark"></span>cueup</div><p class="dim small">All DJs, mixes and events in this demo are fictional.</p></footer>`,
   };
 }
 
-/* ---------- personalised home ---------- */
+/* ---------- home ---------- */
 
+// Kept deliberately short: carry on, something new, what's on, and a way to browse.
 export async function viewHome() {
   const me = session.me;
-  const { sections } = await api('/api/home');
-  const by = id => sections.find(s => s.id === id);
+  const h = await api('/api/home');
   const cont = continueList();
   remember(cont);
-  const render = s => {
-    if (s.type === 'mixes') return mixRail(s.title, s.items, { link: s.link, sub: s.subtitle });
-    if (s.type === 'feed') { remember(s.items); return `<section class="section"><div class="sec-row"><h2 class="sec-title">${s.title}</h2><a class="see-all" href="/library?tab=following">Following</a></div><div class="feed">${s.items.slice(0, 4).map(feedCard).join('')}</div></section>`; }
-    if (s.type === 'djs') return rail(s.title, s.items.map(djCard).join(''), { sub: s.subtitle, link: '/nearby' });
-    if (s.type === 'people') return rail(s.title, s.items.map(personCard).join(''), { sub: 'Follow friends to see what they’re playing' });
-    return '';
-  };
-  const friends = by('friends'), gigs = by('gigs');
-  if (friends) remember(friends.items.map(x => x.mix));
-  const order = ['for-you', 'following', 'friends-hearts', 'djs-near', 'genre', 'local', 'people', 'trending'];
+  remember(h.picked);
+  remember(h.following);
+  const city = cityName(me.city);
   return {
     title: 'Home · Cueup',
-    html: `      <header class="home-head">
-        <div><div class="eyebrow">${greeting()}</div><h1>${esc(firstName(me.name))}, here’s your mix.</h1></div>
-        <a class="loc-chip" href="/settings">${icon('pin')}${esc(cityName(me.city))}</a>
+    html: `<header class="home-head">
+        <div><div class="eyebrow">${greeting()}</div><h1>Hey ${esc(firstName(me.name))}.</h1></div>
+        <a class="loc-chip" href="/settings" title="Change city">${icon('pin')}${esc(city)}</a>
       </header>
-      <div class="home">
-      <div class="home-main">
-        ${cont.length ? rail('Continue listening', cont.map(mixCard).join('')) : ''}
-        ${order.map(id => by(id)).filter(Boolean).map(render).join('')}
-      </div>
-      <aside class="home-side">
-        <section class="side-card">
-          <header class="side-head"><h2>${icon('users')}Friends listening</h2></header>
-          ${friends ? `<div class="frows">${friends.items.slice(0, 8).map(friendRow).join('')}</div>` : `<p class="dim small">Follow friends to see what they’re playing right now.</p><a class="btn sm" href="/search">Find friends</a>`}
-        </section>
-        <section class="side-card">
-          <header class="side-head"><h2>${icon('calendar')}Parties near you</h2><a class="see-all" href="/nearby">All</a></header>
-          ${gigs ? gigs.items.slice(0, 4).map(gigCard).join('') : '<p class="dim small">No upcoming sets nearby yet.</p>'}
-        </section>
-      </aside>
-    </div>`,
+      ${cont.length ? rail('Pick up where you left off', cont.map(mixCard).join('')) : ''}
+      ${mixRail('Picked for you', h.picked, { sub: 'Based on the genres and mixes you like' })}
+      ${h.following.length ? mixRail('New from DJs you follow', h.following, { link: '/library?tab=following' })
+        : `<section class="nudge">${icon('plus')}<div><strong>Follow a few DJs</strong><p class="dim small">Their new mixes will show up here.</p></div><a class="btn sm" href="/explore">Find DJs</a></section>`}
+      <section class="section">
+        <div class="sec-row"><h2 class="sec-title">What’s on near ${esc(city)}</h2><a class="see-all" href="/events">All events</a></div>
+        ${h.events.length ? `<div class="egrid">${h.events.map(eventCard).join('')}</div>` : '<p class="dim">Nothing announced nearby yet.</p>'}
+      </section>
+      <section class="section"><h2 class="sec-title">Browse by genre</h2><div class="gtiles compact">${GENRES.map(g => genreTile(g)).join('')}</div></section>`,
   };
 }
 
@@ -158,15 +133,16 @@ export async function viewHome() {
 
 export async function viewExplore() {
   const ex = await api('/api/explore');
+  const city = ex.city ? cityName(ex.city) : '';
   return {
     title: 'Explore · Cueup',
     html: `<header class="page-head"><h1>Explore</h1><p class="dim">Every scene, one place.</p></header>
       <div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div>
       ${mixRail('Trending now', ex.trending)}
       ${mixRail('Fresh drops', ex.fresh)}
-      ${rail('DJs to follow', ex.djs.slice(0, 16).map(djCard).join(''), { link: '/nearby' })}
-      <section class="section"><div class="sec-row"><h2 class="sec-title">Upcoming parties</h2><a class="see-all" href="/nearby">Near you</a></div>
-        <div class="gig-grid">${ex.gigs.map(gigCard).join('')}</div></section>`,
+      ${ex.local.length ? mixRail(`Hot in ${esc(city)}`, ex.local, { sub: 'Mixes from DJs near you' }) : ''}
+      ${rail(ex.djsNear.length ? `DJs from around ${esc(city)}` : 'DJs to follow', (ex.djsNear.length ? ex.djsNear : ex.djs.slice(0, 16)).map(djCard).join(''))}
+      <section class="nudge big">${icon('calendar')}<div><strong>Want to hear it live?</strong><p class="dim small">${ex.upcoming} parties and events coming up.</p></div><a class="btn primary sm" href="/events">See events</a></section>`,
   };
 }
 
@@ -244,7 +220,7 @@ export async function viewMix({ id }) {
           ${dj ? `<section class="side-card dj-mini">
             <a href="/u/${esc(dj.handle)}" class="dj-mini-top">${avatar(dj, 'md')}<div><strong>${esc(dj.name)}</strong><div class="dim small">${icon('pin')}${esc(cityName(dj.city))}</div></div></a>
             ${dj.bio ? `<p class="dim small">${esc(dj.bio)}</p>` : ''}
-            <div class="cta-row">${followBtn(dj, 'sm')}${dj.bookable ? `<a class="btn sm" href="/u/${esc(dj.handle)}#book">${icon('calendar')}Book</a>` : ''}</div>
+            <div class="cta-row">${followBtn(dj, 'sm')}</div>
           </section>` : ''}
         </aside>
       </div>
@@ -315,14 +291,13 @@ export async function viewProfile({ handle }) {
       <div class="profile-row">
         ${avatar(u, 'xl')}
         <div class="profile-id">
-          <div class="profile-tags">${u.isDj ? '<span class="badge">DJ</span>' : ''}${u.followsYou ? '<span class="tag">Follows you</span>' : ''}${u.dj?.bookable ? '<span class="tag hot">Taking bookings</span>' : ''}</div>
+          <div class="profile-tags">${u.isDj ? '<span class="badge">DJ</span>' : ''}${u.followsYou ? '<span class="tag">Follows you</span>' : ''}</div>
           <h1>${esc(u.name)}</h1>
           <div class="dim">${icon('pin')}${esc(cityName(u.city))} · @${esc(u.handle)}</div>
           <div class="profile-counts"><span><b>${fmtCount(u.followers)}</b> followers</span><span><b>${fmtCount(u.followingCount)}</b> following</span>${u.isDj ? `<span><b>${r.mixes.length}</b> mixes</span>` : ''}</div>
         </div>
         <div class="profile-actions">
-          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Open Studio</a>` : ''}` : followBtn(u)}
-          ${!u.own && u.dj?.bookable && booking ? `<a class="btn primary" id="book" href="${esc(booking)}" ${booking.startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''}>${icon('mail')}Book ${esc(firstName(u.name))}</a>` : ''}
+          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Studio</a>` : ''}` : followBtn(u)}
         </div>
       </div>
       ${linkChips ? `<div class="link-row">${linkChips}</div>` : ''}
@@ -336,9 +311,9 @@ export async function viewProfile({ handle }) {
         <div class="profile-cols">
           <section class="section"><h2 class="sec-title">Mixes</h2>${r.mixes.length ? mixGrid(r.mixes) : emptyState('No mixes yet', u.own ? 'Upload your first mix from the Studio.' : 'Check back soon.', u.own ? '<a class="btn primary" href="/studio/upload">Upload a mix</a>' : '')}</section>
           <aside>
-            ${u.dj.bio ? `<section class="side-card"><h3 class="side-title">About</h3><p class="prewrap">${esc(u.dj.bio)}</p><div class="tags">${u.dj.genres.map(g => `<a class="tag" href="/genre/${g}">${esc(genreName(g))}</a>`).join('')}</div></section>` : ''}
-            <section class="side-card"><h3 class="side-title">${icon('calendar')}Upcoming sets</h3>${u.dj.gigs.length ? u.dj.gigs.map(g => gigCard({ ...g, dj: u })).join('') : '<p class="dim small">No sets announced.</p>'}</section>
-            ${u.dj.bookable && !u.own ? `<section class="side-card book-card"><h3 class="side-title">Book ${esc(u.name)}</h3><p class="dim small">Planning a party in ${esc(cityName(u.city))} or nearby? Reach out directly.</p>${booking ? `<a class="btn primary wide" href="${esc(booking)}" ${booking.startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''}>${icon('mail')}Send a booking request</a>` : ''}</section>` : ''}
+            <section class="side-card"><h3 class="side-title">${icon('calendar')}Upcoming events</h3>${r.events.length ? `<div class="erows">${r.events.map(eventRow).join('')}</div>` : '<p class="dim small">Nothing announced yet.</p>'}</section>
+            ${u.dj.bio ? `<section class="side-card"><h3 class="side-title">About</h3><p class="prewrap">${esc(u.dj.bio)}</p><div class="tags">${u.dj.genres.map(g => `<a class="tag" href="/genre/${g}">${esc(genreName(g))}</a>`).join('')}</div>
+              ${u.dj.bookable && booking && !u.own ? `<p class="dim small book-line">${icon('mail')}Bookings: <a class="link" href="${esc(booking)}" ${booking.startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''}>get in touch</a></p>` : ''}</section>` : ''}
           </aside>
         </div>`,
     };
@@ -347,33 +322,197 @@ export async function viewProfile({ handle }) {
     title: `${u.name} · Cueup`,
     html: `${head}
       ${listening}
+      ${r.goingTo.length ? `<section class="section"><h2 class="sec-title">Going to</h2><div class="egrid">${r.goingTo.map(eventCard).join('')}</div></section>` : ''}
       ${mixRail('Recently played', r.recent)}
       ${r.hearted.length ? `<section class="section"><h2 class="sec-title">Hearted mixes</h2>${mixGrid(r.hearted)}</section>` : ''}
       ${rail('DJs they follow', r.followingDjs.map(djCard).join(''))}
-      ${rail('Friends', r.friends.map(personCard).join(''))}
-      ${!r.recent.length && !r.hearted.length ? emptyState('Nothing here yet', `${esc(u.name)} hasn’t played or hearted anything yet.`) : ''}`,
+      ${!r.recent.length && !r.hearted.length && !r.goingTo.length ? emptyState('Nothing here yet', `${esc(u.name)} hasn’t played or hearted anything yet.`) : ''}`,
   };
 }
 
-/* ---------- nearby ---------- */
+/* ---------- events ---------- */
 
-export async function viewNearby({ query }) {
-  const city = query.get('city') || session.me?.city || 'london';
-  const r = await api(`/api/nearby?city=${encodeURIComponent(city)}`);
-  const bookable = r.djs.filter(d => d.bookable);
+// Leaflet + heat plugin load on demand, the first time a map is shown.
+let leafletReady;
+function loadLeaflet() {
+  if (window.L?.heatLayer) return Promise.resolve(window.L);
+  if (leafletReady) return leafletReady;
+  const script = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Map failed to load. Check your connection.')); document.head.appendChild(s); });
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+  document.head.appendChild(css);
+  leafletReady = script('https://unpkg.com/leaflet@1.9.4/dist/leaflet.js')
+    .then(() => script('https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js'))
+    .then(() => window.L)
+    .catch(err => { leafletReady = null; throw err; });
+  return leafletReady;
+}
+function baseMap(L, el, center, zoom) {
+  const map = L.map(el, { zoomControl: true, scrollWheelZoom: true, attributionControl: true }).setView(center, zoom);
+  // OpenStreetMap tiles, darkened in CSS. For production traffic, switch to a keyed provider (e.g. MapTiler or Stadia).
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  return map;
+}
+const popupHtml = e => `<a class="map-pop" href="/event/${e.id}"><strong>${esc(e.title)}</strong><span>${esc(whenLabel(e))}</span><span>${esc(e.venue)} · ${esc(e.price || '')}</span><span>${fmtCount(e.going)} going</span></a>`;
+
+const WHEN = [['', 'Upcoming'], ['week', 'This week'], ['weekend', 'This weekend'], ['month', 'This month']];
+
+export async function viewEvents({ query }) {
+  const view = query.get('view') === 'map' ? 'map' : 'list';
+  const when = ['week', 'weekend', 'month'].includes(query.get('when')) ? query.get('when') : '';
+  const genre = GENRE_INDEX[query.get('genre')] ? query.get('genre') : '';
+  const params = new URLSearchParams({ ...(query.get('city') && { city: query.get('city') }), ...(when && { when }), ...(genre && { genre }) });
+  const r = await api(`/api/events?${params}`);
+  const link = changes => { const q = new URLSearchParams({ city: r.city, view, when, genre, ...changes }); for (const [k, v] of [...q]) if (!v || (k === 'view' && v === 'list')) q.delete(k); return `/events${q.toString() ? '?' + q : ''}`; };
+  const near = r.events.filter(e => e.km <= 150);
+  const far = r.events.filter(e => e.km > 150).sort((a, b) => a.km - b.km || a.date.localeCompare(b.date)).slice(0, 8);
+  const groups = [];
+  for (const e of near) {
+    const label = whenLabel(e).split(' · ')[0];
+    const g = groups.at(-1);
+    if (g && g.label === label) g.items.push(e); else groups.push({ label, items: [e] });
+  }
   return {
-    title: 'Near you · Cueup',
+    title: 'Events · Cueup',
     html: `<header class="page-head row">
-        <div><h1>Near ${esc(cityName(r.city))}</h1><p class="dim">DJs you can book and parties coming up.</p></div>
-        <div class="city-pick"><select id="near-city" aria-label="City">${cityOptions(r.city)}</select><button class="btn sm" data-locate="#near-city">${icon('pin')}Use my location</button></div>
+        <div><h1>Events</h1><p class="dim">Parties and DJ sets near ${esc(cityName(r.city))}.</p></div>
+        <div class="seg view-toggle" role="tablist">
+          <a href="${link({ view: 'list' })}" class="${view === 'list' ? 'on' : ''}" role="tab" aria-selected="${view === 'list'}">${icon('queue')}List</a>
+          <a href="${link({ view: 'map' })}" class="${view === 'map' ? 'on' : ''}" role="tab" aria-selected="${view === 'map'}">${icon('pin')}Heatmap</a>
+        </div>
       </header>
-      <section class="section"><h2 class="sec-title">Taking bookings <span class="dim">${bookable.length}</span></h2><div class="dgrid">${bookable.map(djCard).join('')}</div></section>
-      <section class="section"><h2 class="sec-title">Upcoming parties</h2>${r.gigs.length ? `<div class="gig-grid">${r.gigs.map(gigCard).join('')}</div>` : '<p class="dim">No parties announced yet.</p>'}</section>
-      <section class="section"><h2 class="sec-title">More DJs nearby</h2><div class="dgrid">${r.djs.filter(d => !d.bookable).map(djCard).join('')}</div></section>`,
-    after(root) {
+      <div class="filters">
+        <div class="city-pick"><select id="ev-city" aria-label="City">${cityOptions(r.city)}</select><button class="icon-btn sm" data-locate="#ev-city" aria-label="Use my location" title="Use my location">${icon('pin')}</button></div>
+        <div class="chips small-chips">${WHEN.map(([k, l]) => `<a class="chip ${when === k ? 'on' : ''}" href="${link({ when: k })}">${l}</a>`).join('')}</div>
+        <select id="ev-genre" aria-label="Genre"><option value="">All genres</option>${GENRES.map(g => `<option value="${g.id}" ${genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
+      </div>
+      ${view === 'map' ? `<div class="map-wrap">
+          <div class="map" id="ev-map"><div class="map-loading dim">Loading map…</div></div>
+          <aside class="map-list"><div class="map-list-head"><strong id="in-view-count"></strong><span class="dim small">in this area</span></div><div id="in-view" class="erows"></div></aside>
+        </div>
+        <p class="dim small map-note">Brighter areas have more people going. Zoom out to see other cities.</p>`
+      : `${groups.length ? groups.map(g => `<section class="day-group"><h2 class="day-label">${esc(g.label)}</h2><div class="erows">${g.items.map(eventRow).join('')}</div></section>`).join('')
+          : emptyState('Nothing on nearby', `No events near ${esc(cityName(r.city))} ${when ? 'for these dates' : 'yet'}. Try another city or date.`)}
+        ${far.length ? `<section class="section"><h2 class="sec-title">Further away</h2><div class="egrid">${far.map(eventCard).join('')}</div></section>` : ''}`}`,
+    async after(root) {
       bindLocate(root);
-      $('#near-city', root).addEventListener('change', e => window.cueup.go(`/nearby?city=${e.target.value}`));
+      $('#ev-city', root).addEventListener('change', e => window.cueup.go(link({ city: e.target.value })));
+      $('#ev-genre', root).addEventListener('change', e => window.cueup.go(link({ genre: e.target.value })));
+      if (view !== 'map') return;
+      let L;
+      try { L = await loadLeaflet(); } catch (err) { $('#ev-map', root).innerHTML = `<div class="map-loading dim">${esc(err.message)}</div>`; return; }
+      if (!document.body.contains(root.querySelector('#ev-map'))) return;
+      const here = CITY_INDEX[r.city];
+      $('#ev-map', root).innerHTML = '';
+      const map = baseMap(L, $('#ev-map', root), [here.lat, here.lng], 11);
+      (root._cleanup ||= []).push(() => map.remove());
+      L.heatLayer(r.events.map(e => [e.lat, e.lng, Math.min(1, 0.35 + e.going / 350)]), {
+        radius: 46, blur: 30, maxZoom: 12, max: 0.55, minOpacity: 0.4,
+        gradient: { 0.2: '#2d3bff', 0.45: '#8b7bff', 0.7: '#ff6b4a', 1: '#c8f73d' },
+      }).addTo(map);
+      for (const e of r.events) {
+        L.circleMarker([e.lat, e.lng], { radius: 6, color: '#0b0b0f', weight: 2, fillColor: '#c8f73d', fillOpacity: 1 }).bindPopup(popupHtml(e)).addTo(map);
+      }
+      const list = $('#in-view', root), count = $('#in-view-count', root);
+      const sync = () => {
+        const b = map.getBounds();
+        const inView = r.events.filter(e => b.contains([e.lat, e.lng]));
+        count.textContent = `${inView.length} event${inView.length === 1 ? '' : 's'}`;
+        list.innerHTML = inView.length ? inView.slice(0, 40).map(eventRow).join('') : '<p class="dim small pad">Move the map to find events.</p>';
+      };
+      map.on('moveend', sync);
+      sync();
     },
+  };
+}
+
+function icsHref(e) {
+  const clean = s => String(s || '').replace(/[\\,;]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const start = e.date.replace(/-/g, '') + 'T' + e.time.replace(':', '') + '00';
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Cueup//EN', 'BEGIN:VEVENT', `UID:${e.id}@cueup`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`, `DTSTART:${start}`, 'DURATION:PT5H',
+    `SUMMARY:${clean(e.title)}`, `LOCATION:${clean(`${e.venue}, ${cityName(e.city)}`)}`, `DESCRIPTION:${clean(e.description)}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  return 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics);
+}
+
+export async function viewEvent({ id }) {
+  const r = await api(`/api/events/${encodeURIComponent(id)}`).catch(e => (e.status === 404 ? null : Promise.reject(e)));
+  if (!r) return viewNotFound('That event doesn’t exist or was cancelled.');
+  const e = r.event;
+  const d = new Date(e.date + 'T12:00:00');
+  const a = mixArt({ id: 'ev-' + e.id, genre: e.genre });
+  return {
+    title: `${e.title} · Cueup`,
+    html: `<section class="event-hero" style="--c1:${a.c1};--c2:${a.c2};--c3:${a.c3};--x:${a.x}%;--y:${a.y}%">
+        <div class="event-hero-inner">
+          <div class="gig-date big"><span>${d.toLocaleDateString(undefined, { month: 'short' })}</span><strong>${d.getDate()}</strong><span>${d.toLocaleDateString(undefined, { weekday: 'short' })}</span></div>
+          <div>
+            <div class="mix-eyebrow"><a class="tag" href="/genre/${e.genre}">${esc(genreName(e.genre))}</a>${e.price ? `<span class="tag">${esc(e.price)}</span>` : ''}</div>
+            <h1>${esc(e.title)}</h1>
+            <p class="event-meta">${icon('calendar')}${esc(whenLabel(e))}<span class="sep">·</span>${icon('pin')}${esc(e.venue)}, ${esc(cityName(e.city))}</p>
+            <div class="cta-row">
+              ${rsvpBtn(e, 'lg')}
+              ${e.link ? `<a class="btn" href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">Tickets</a>` : ''}
+              <a class="btn" href="${icsHref(e)}" download="${esc(e.title)}.ics">${icon('calendar')}Add to calendar</a>
+              <button class="btn" data-share="/event/${e.id}">${icon('share')}Share</button>
+              ${r.own ? `<a class="btn" href="/studio/event/${e.id}">${icon('edit')}Edit</a>` : ''}
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="mix-cols">
+        <div>
+          <section class="section"><h2 class="sec-title">Who’s going</h2>
+            <div class="who-going">
+              <span class="stack-av">${(e.friendsGoing.length ? e.friendsGoing : r.goingSample).slice(0, 6).map(u => avatar(u, 'md')).join('')}</span>
+              <div><strong data-going="${e.id}">${fmtCount(e.going)} going</strong><div class="dim small">${e.friendsGoing.length ? `including ${e.friendsGoing.map(u => esc(u.name)).join(', ')}` : 'Be the first of your friends'}</div></div>
+            </div>
+          </section>
+          ${e.description ? `<section class="section"><h2 class="sec-title">About</h2><p class="prewrap lead">${esc(e.description)}</p></section>` : ''}
+          <section class="section"><h2 class="sec-title">Lineup</h2><div class="dgrid">${r.lineup.map(djCard).join('')}</div></section>
+        </div>
+        <aside class="mix-side">
+          <section class="side-card"><h3 class="side-title">${icon('pin')}${esc(e.venue)}</h3><div class="mini-map" id="ev-mini"></div><p class="dim small">${esc(cityName(e.city))}</p></section>
+          ${r.more.length ? `<section class="side-card"><h3 class="side-title">Also nearby</h3><div class="erows">${r.more.map(eventRow).join('')}</div></section>` : ''}
+        </aside>
+      </div>`,
+    async after(root) {
+      try {
+        const L = await loadLeaflet();
+        const el = $('#ev-mini', root);
+        if (!el || !document.body.contains(el)) return;
+        const map = baseMap(L, el, [e.lat, e.lng], 14);
+        (root._cleanup ||= []).push(() => map.remove());
+        L.circleMarker([e.lat, e.lng], { radius: 9, color: '#0b0b0f', weight: 3, fillColor: '#c8f73d', fillOpacity: 1 }).addTo(map);
+      } catch { $('#ev-mini', root)?.remove(); }
+    },
+  };
+}
+
+/* ---------- friends ---------- */
+
+export async function viewFriends() {
+  if (!session.me) {
+    return { title: 'Friends · Cueup', html: `<header class="page-head"><h1>Friends</h1></header>${emptyState('See what your friends are into', 'Follow friends to see what they’re listening to, what they’re hearting, and where they’re going out.', '<a class="btn primary" href="/join">Join free</a>')}` };
+  }
+  const r = await api('/api/friends');
+  remember(r.listening.map(x => x.mix));
+  remember(r.hearting);
+  const live = r.listening.filter(x => x.live), recent = r.listening.filter(x => !x.live);
+  return {
+    title: 'Friends · Cueup',
+    html: `<header class="page-head row"><div><h1>Friends</h1><p class="dim">${r.count ? `${r.count} friend${r.count === 1 ? '' : 's'}` : 'Follow people to see them here'}</p></div>
+        <a class="btn" href="/search">${icon('search')}Find friends</a></header>
+      ${!r.count ? emptyState('No friends yet', 'Follow people you know to see what they’re playing and where they’re going.') : ''}
+      ${r.listening.length ? `<section class="section"><h2 class="sec-title">${live.length ? `<span class="live-dot"></span>Listening now` : 'Recently played'}</h2>
+        <div class="frows grid2">${(live.length ? live : recent).map(friendRow).join('')}</div>
+        ${live.length && recent.length ? `<details class="more"><summary>Recently played</summary><div class="frows grid2">${recent.map(friendRow).join('')}</div></details>` : ''}</section>` : ''}
+      ${r.goingOut.length ? `<section class="section"><h2 class="sec-title">Going out</h2><div class="egrid">${r.goingOut.map(eventCard).join('')}</div></section>` : ''}
+      ${mixRail('Your friends are hearting', r.hearting)}
+      ${r.suggestions.length ? `<section class="section"><h2 class="sec-title">People you might know</h2><div class="pgrid">${r.suggestions.map(personCard).join('')}</div></section>` : ''}`,
   };
 }
 
@@ -424,7 +563,7 @@ export async function viewLibrary({ query }) {
   else if (tab === 'history') body = r.history.length ? mixRows(r.history) : emptyState('Nothing played yet', 'Mixes you play will show up here.');
   else {
     const djs = r.following.filter(u => u.isDj), people = r.following.filter(u => !u.isDj);
-    body = !r.following.length ? emptyState('Not following anyone yet', 'Follow DJs to get their new mixes on your home page, and friends to see what they’re playing.', '<a class="btn primary" href="/nearby">Find DJs near you</a>')
+    body = !r.following.length ? emptyState('Not following anyone yet', 'Follow DJs to get their new mixes on your home page, and friends to see what they’re playing.', '<a class="btn primary" href="/explore">Find DJs to follow</a>')
       : `${djs.length ? `<section class="section"><h2 class="sec-title">DJs</h2><div class="dgrid">${djs.map(djCard).join('')}</div></section>` : ''}
          ${people.length ? `<section class="section"><h2 class="sec-title">Friends</h2><div class="pgrid">${people.map(personCard).join('')}</div></section>` : ''}`;
   }
@@ -452,17 +591,14 @@ export async function viewJoin({ query }) {
     html: `<div class="auth">
       <div class="auth-card">
         <div class="logo"><span class="logo-mark"></span>cueup</div>
-        <h1>${dj ? 'Share your mixes with the world' : 'Create your account'}</h1>
-        <p class="dim">${dj ? 'Upload mixes, grow a following and get booked for parties.' : 'Follow DJs, heart mixes and see what your friends are playing.'}</p>
+        <h1>${dj ? 'Join as a DJ' : 'Create your free account'}</h1>
+        <p class="dim">${dj ? 'Upload your mixes, post your events and grow a following.' : 'Save mixes, follow DJs and find parties near you.'}</p>
         <form id="join" class="form" novalidate>
-          <div class="role-pick">
-            <label><input type="radio" name="role" value="listener" ${dj ? '' : 'checked'}><span>${icon('headphones')}<b>I’m here to listen</b></span></label>
-            <label><input type="radio" name="role" value="dj" ${dj ? 'checked' : ''}><span>${icon('disc')}<b>I’m a DJ</b></span></label>
-          </div>
+          <input type="hidden" name="role" value="${dj ? 'dj' : 'listener'}">
           <label class="field"><span>Name</span><input name="name" autocomplete="name" maxlength="40" required></label>
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
-          <label class="field"><span>City</span><div class="with-btn"><select name="city" id="join-city">${cityOptions('london')}</select><button type="button" class="btn sm" data-locate="#join-city">${icon('pin')}Locate</button></div><small class="dim">Used for DJs and parties near you.</small></label>
+          <label class="field"><span>City</span><div class="with-btn"><select name="city" id="join-city">${cityOptions('london')}</select><button type="button" class="btn sm" data-locate="#join-city">${icon('pin')}Locate</button></div><small class="dim">So we can show you events nearby.</small></label>
           <p class="form-error" hidden></p>
           <button class="btn primary wide lg" type="submit">Create account</button>
         </form>
@@ -612,7 +748,7 @@ export async function viewSettings() {
 function becomeDjView() {
   return {
     title: 'Studio · Cueup',
-    html: `<div class="onboard">${emptyState('Are you a DJ?', 'Turn on a DJ profile to upload mixes, show up in “DJs near you”, and take bookings.', '<button class="btn primary lg" data-become-dj>Become a DJ</button>')}</div>`,
+    html: `<div class="onboard">${emptyState('Are you a DJ?', 'Turn on a DJ profile to upload mixes and post your events.', '<button class="btn primary lg" data-become-dj>Become a DJ</button>')}</div>`,
   };
 }
 
@@ -621,45 +757,100 @@ export async function viewStudio() {
   const r = await api('/api/studio');
   const s = r.stats;
   const d = session.me.dj;
-  const todo = [
-    !d.bio && 'Add a bio',
-    !d.genres.length && 'Pick your genres',
-    !d.links.booking && 'Add a booking contact',
-    !r.mixes.length && 'Upload your first mix',
-  ].filter(Boolean);
+  const todo = [!d.bio && 'Add a bio', !r.mixes.length && 'Upload your first mix', !r.events.length && 'Post an event'].filter(Boolean);
+  const upcoming = r.events.filter(e => !e.past);
   return {
     title: 'Studio · Cueup',
     html: `<header class="page-head row"><div><div class="eyebrow">Studio</div><h1>${esc(session.me.name)}</h1></div>
-        <div class="cta-row"><a class="btn" href="/u/${esc(session.me.handle)}">View profile</a><a class="btn primary" href="/studio/upload">${icon('upload')}Upload a mix</a></div></header>
+        <div class="cta-row"><a class="btn" href="/studio/event/new">${icon('calendar')}Post an event</a><a class="btn primary" href="/studio/upload">${icon('upload')}Upload a mix</a></div></header>
       <div class="stats">
         <div class="stat"><span>${icon('plays')}Plays</span><b>${fmtCount(s.plays)}</b></div>
         <div class="stat"><span>${icon('heart')}Hearts</span><b>${fmtCount(s.likes)}</b></div>
         <div class="stat"><span>${icon('users')}Followers</span><b>${fmtCount(s.followers)}</b></div>
         <div class="stat"><span>${icon('comment')}Comments</span><b>${fmtCount(s.comments)}</b></div>
       </div>
-      ${todo.length ? `<section class="todo"><div><strong>Finish your profile</strong><p class="dim small">${todo.join(' · ')}</p></div><a class="btn sm" href="${!r.mixes.length && todo.length === 1 ? '/studio/upload' : '/studio/profile'}">Continue</a></section>` : ''}
+      ${todo.length ? `<section class="todo"><div><strong>Get set up</strong><p class="dim small">${todo.join(' · ')}</p></div><a class="btn sm" href="${!d.bio ? '/studio/profile' : !r.mixes.length ? '/studio/upload' : '/studio/event/new'}">Continue</a></section>` : ''}
       <div class="studio-cols">
-        <section class="section"><div class="sec-row"><h2 class="sec-title">Your mixes</h2></div>
-          ${r.mixes.length ? `<div class="list">${r.mixes.map(m => `
-            <div class="lrow" data-mix-id="${m.id}">
-              <div class="lrow-cover">${cover(m, 'sm')}${m.status === 'live' ? `<button class="lrow-play" data-play="${m.id}" aria-label="Play">${icon('play')}</button>` : ''}</div>
-              <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `${esc(genreName(m.genre))} · ${timeAgo(m.createdAt)}` : '<span class="tag warn">Draft: audio missing</span>'}</div></div>
-              <div class="lrow-stat dim small">${icon('plays')}${fmtCount(m.plays)}</div>
-              <div class="lrow-stat dim small">${icon('heart')}${fmtCount(m.likes)}</div>
-              <div class="lrow-stat dim small">${icon('comment')}${fmtCount(m.comments)}</div>
-              <a class="icon-btn sm" href="/studio/edit/${m.id}" aria-label="Edit ${esc(m.title)}">${icon('edit')}</a>
-            </div>`).join('')}</div>` : emptyState('No mixes yet', 'Upload a full mix with its tracklist and it goes live straight away.', '<a class="btn primary" href="/studio/upload">Upload your first mix</a>')}
-        </section>
+        <div>
+          <section class="section"><h2 class="sec-title">Your mixes</h2>
+            ${r.mixes.length ? `<div class="list">${r.mixes.map(m => `
+              <div class="lrow" data-mix-id="${m.id}">
+                <div class="lrow-cover">${cover(m, 'sm')}${m.status === 'live' ? `<button class="lrow-play" data-play="${m.id}" aria-label="Play">${icon('play')}</button>` : ''}</div>
+                <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `${esc(genreName(m.genre))} · ${timeAgo(m.createdAt)}` : '<span class="tag warn">Draft: audio missing</span>'}</div></div>
+                <div class="lrow-stat dim small">${icon('plays')}${fmtCount(m.plays)}</div>
+                <div class="lrow-stat dim small">${icon('heart')}${fmtCount(m.likes)}</div>
+                <div class="lrow-stat dim small">${icon('comment')}${fmtCount(m.comments)}</div>
+                <a class="icon-btn sm" href="/studio/edit/${m.id}" aria-label="Edit ${esc(m.title)}">${icon('edit')}</a>
+              </div>`).join('')}</div>` : emptyState('No mixes yet', 'Upload a full mix with its tracklist and it goes live straight away.', '<a class="btn primary" href="/studio/upload">Upload your first mix</a>')}
+          </section>
+          <section class="section"><div class="sec-row"><h2 class="sec-title">Your events</h2><a class="see-all" href="/studio/event/new">+ New</a></div>
+            ${upcoming.length ? `<div class="erows">${upcoming.map(e => `<div class="erow-edit">${eventRow(e)}<a class="icon-btn sm" href="/studio/event/${e.id}" aria-label="Edit ${esc(e.title)}">${icon('edit')}</a></div>`).join('')}</div>`
+              : '<p class="dim">No upcoming events. Post one and fans nearby will see it on the Events page.</p>'}
+          </section>
+        </div>
         <aside>
           <section class="side-card"><h3 class="side-title">Latest comments</h3>
             ${r.recentComments.length ? r.recentComments.map(c => `<div class="mini-comment">${avatar(c.user, 'xs')}<div><b>${esc(c.user.name)}</b> on <a href="/mix/${c.mixId}#comments">${esc(c.mixTitle)}</a><p>${esc(c.text)}</p><span class="dim small">${timeAgo(c.at)}</span></div></div>`).join('') : '<p class="dim small">No comments yet.</p>'}
           </section>
-          <section class="side-card"><h3 class="side-title">Bookings</h3>
-            <p class="dim small">${d.bookable ? `You’re shown as <b>taking bookings</b>. Requests go to ${esc(d.links.booking || 'your booking contact (not set)')}.` : 'You’re not taking bookings right now.'}</p>
-            <a class="btn sm" href="/studio/profile">Edit bookings &amp; sets</a>
+          <section class="side-card"><h3 class="side-title">Your DJ profile</h3>
+            <p class="dim small">Bio, genres and links shown on your profile.</p>
+            <div class="cta-row"><a class="btn sm" href="/studio/profile">Edit</a><a class="btn ghost sm" href="/u/${esc(session.me.handle)}">View</a></div>
           </section>
         </aside>
       </div>`,
+  };
+}
+
+export async function viewEventForm({ id }) {
+  if (!session.me.dj) return becomeDjView();
+  let e = { title: '', date: '', time: '22:00', venue: '', city: session.me.city, genre: session.me.dj.genres[0] || session.me.genres[0] || '', price: '', link: '', description: '' };
+  if (id) {
+    const r = await api(`/api/events/${encodeURIComponent(id)}`).catch(() => null);
+    if (!r || !r.own) return viewNotFound('You can only edit your own events.');
+    e = r.event;
+  }
+  const minDate = new Date().toISOString().slice(0, 10);
+  return {
+    title: `${id ? 'Edit event' : 'Post an event'} · Cueup`,
+    html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>${id ? 'Edit event' : 'Post an event'}</h1><p class="dim">It’ll show on the Events page and map for people nearby, and on your profile.</p></header>
+      <form id="evf" class="form narrow">
+        <section class="form-card">
+          <label class="field"><span>Event name</span><input name="title" value="${esc(e.title)}" maxlength="80" required placeholder="e.g. Amapiano Sundays"></label>
+          <div class="field-row">
+            <label class="field"><span>Date</span><input type="date" name="date" value="${esc(e.date)}" min="${minDate}" required></label>
+            <label class="field"><span>Starts</span><input type="time" name="time" value="${esc(e.time)}" required></label>
+          </div>
+          <div class="field-row">
+            <label class="field"><span>Venue</span><input name="venue" value="${esc(e.venue)}" maxlength="80" required placeholder="Venue name"></label>
+            <label class="field"><span>City</span><select name="city">${cityOptions(e.city)}</select></label>
+          </div>
+          <div class="field-row">
+            <label class="field"><span>Genre</span><select name="genre" required><option value="">Choose</option>${GENRES.map(g => `<option value="${g.id}" ${e.genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+            <label class="field"><span>Price</span><input name="price" value="${esc(e.price)}" maxlength="30" placeholder="Free, £10, ₦5,000…"></label>
+          </div>
+          <label class="field"><span>Ticket link <small class="dim">(optional)</small></span><input name="link" value="${esc(e.link)}" placeholder="https://…"></label>
+          <label class="field"><span>Description <small class="dim">(optional)</small></span><textarea name="description" rows="4" maxlength="1000" placeholder="Dress code, doors, what to expect">${esc(e.description || '')}</textarea></label>
+        </section>
+        <p class="form-error" hidden></p>
+        <div class="cta-row"><button class="btn primary lg" type="submit">${id ? 'Save changes' : 'Post event'}</button>${id ? `<button class="btn danger lg" type="button" id="ev-delete">${icon('trash')}Cancel event</button>` : ''}</div>
+      </form>`,
+    after(root) {
+      const form = $('#evf', root);
+      form.addEventListener('submit', async ev => {
+        ev.preventDefault();
+        formError(form, '');
+        const body = Object.fromEntries(new FormData(form));
+        try {
+          const { event } = await api(id ? `/api/events/${id}` : '/api/events', { method: id ? 'PATCH' : 'POST', body });
+          toast(id ? 'Event updated' : 'Event posted');
+          window.cueup.go(`/event/${event.id}`);
+        } catch (err) { formError(form, err.message); }
+      });
+      $('#ev-delete', root)?.addEventListener('click', async () => {
+        if (!confirm(`Cancel “${e.title}”? It will be removed for everyone who said they’re going.`)) return;
+        try { await api(`/api/events/${id}`, { method: 'DELETE' }); toast('Event cancelled'); window.cueup.go('/studio'); } catch (err) { toast(err.message); }
+      });
+    },
   };
 }
 
@@ -806,12 +997,6 @@ export async function viewEditMix({ id }) {
 export async function viewDjProfile() {
   if (!session.me.dj) return becomeDjView();
   const d = session.me.dj;
-  const gigRow = g => `<div class="gig-edit" data-gig-id="${esc(g.id || '')}">
-      <input type="date" name="g-date" value="${esc(g.date || '')}" required aria-label="Date">
-      <input name="g-venue" value="${esc(g.venue || '')}" placeholder="Venue" maxlength="60" aria-label="Venue">
-      <select name="g-city" aria-label="City">${cityOptions(g.city || session.me.city)}</select>
-      <input name="g-link" value="${esc(g.link || '')}" placeholder="Ticket link (optional)" aria-label="Ticket link">
-      <button type="button" class="icon-btn sm" data-remove-gig aria-label="Remove set">${icon('close')}</button></div>`;
   return {
     title: 'DJ profile · Cueup',
     html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>DJ profile</h1></header>
@@ -822,21 +1007,15 @@ export async function viewDjProfile() {
           <div class="field"><span>Genres you play (up to 4)</span>${genreChips(d.genres, 4)}</div>
         </section>
         <section class="form-card">
-          <h2>Bookings</h2>
-          <label class="toggle"><input type="checkbox" name="bookable" ${d.bookable ? 'checked' : ''}><span class="toggle-ui"></span><span><b>I’m taking bookings</b><br><span class="dim small">You’ll show up as “Taking bookings” in DJs near you, with a Book button on your profile.</span></span></label>
-          <label class="field"><span>Booking contact</span><input name="booking" value="${esc(d.links.booking)}" placeholder="bookings@you.com or a booking form link"></label>
-        </section>
-        <section class="form-card">
           <h2>Links</h2>
           <label class="field"><span>Instagram</span><input name="instagram" value="${esc(d.links.instagram)}" placeholder="https://instagram.com/…"></label>
           <label class="field"><span>SoundCloud</span><input name="soundcloud" value="${esc(d.links.soundcloud)}" placeholder="https://soundcloud.com/…"></label>
           <label class="field"><span>Website</span><input name="website" value="${esc(d.links.website)}" placeholder="https://…"></label>
         </section>
         <section class="form-card">
-          <h2>Upcoming sets</h2>
-          <p class="dim small">Fans near each venue will see these under “Parties near you”.</p>
-          <div id="gigs">${d.gigs.map(gigRow).join('')}</div>
-          <button type="button" class="btn sm" id="add-gig">${icon('plus')}Add a set</button>
+          <h2>Bookings <small class="dim">(optional)</small></h2>
+          <label class="toggle"><input type="checkbox" name="bookable" ${d.bookable ? 'checked' : ''}><span class="toggle-ui"></span><span><b>Show a booking contact</b><br><span class="dim small">Adds a small “get in touch” link to your profile.</span></span></label>
+          <label class="field"><span>Booking email or link</span><input name="booking" value="${esc(d.links.booking)}" placeholder="bookings@you.com"></label>
         </section>
         <p class="form-error" hidden></p>
         <div class="cta-row"><button class="btn primary lg" type="submit">Save profile</button><a class="btn lg" href="/u/${esc(session.me.handle)}">View profile</a></div>
@@ -844,16 +1023,13 @@ export async function viewDjProfile() {
     after(root) {
       bindChips(root);
       const form = $('#djp', root);
-      $('#add-gig', root).addEventListener('click', () => $('#gigs', root).insertAdjacentHTML('beforeend', gigRow({})));
-      root.addEventListener('click', e => { if (e.target.closest('[data-remove-gig]')) e.target.closest('.gig-edit').remove(); });
       form.addEventListener('submit', async e => {
         e.preventDefault();
         formError(form, '');
-        const gigs = $$('.gig-edit', form).map(r => ({ id: r.dataset.gigId || undefined, date: $('[name=g-date]', r).value, venue: $('[name=g-venue]', r).value, city: $('[name=g-city]', r).value, link: $('[name=g-link]', r).value }));
         try {
           const { user } = await api('/api/me', { method: 'PATCH', body: { dj: {
             bio: form.bio.value, genres: chipValues(form), bookable: form.bookable.checked,
-            links: { booking: form.booking.value, instagram: form.instagram.value, soundcloud: form.soundcloud.value, website: form.website.value }, gigs,
+            links: { booking: form.booking.value, instagram: form.instagram.value, soundcloud: form.soundcloud.value, website: form.website.value },
           } } });
           setMe(user);
           toast('Profile saved');

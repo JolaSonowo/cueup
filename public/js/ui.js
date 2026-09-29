@@ -147,39 +147,13 @@ export function mixCard(m) {
   </article>`;
 }
 
-export function feedCard(m) {
-  return `<article class="post" data-mix-id="${m.id}">
-    <header class="post-head">
-      <a href="/u/${esc(m.dj.handle)}">${avatar(m.dj, 'sm')}</a>
-      <div><div>${userLink(m.dj)} <span class="dim">dropped a new mix</span></div><div class="dim small">${timeAgo(m.createdAt)} · ${esc(genreName(m.genre))} · ${fmtDur(m.duration)}</div></div>
-    </header>
-    <div class="post-body">
-      <div class="post-cover" data-href="/mix/${m.id}">${cover(m, 'md')}</div>
-      <div class="post-main">
-        <a class="post-title" href="/mix/${m.id}">${eq()}<span>${esc(m.title)}</span></a>
-        ${m.description ? `<p class="post-desc">${esc(m.description)}</p>` : ''}
-        <div class="post-player">
-          <button class="round-play" data-play="${m.id}" aria-label="Play ${esc(m.title)}">${icon('play')}</button>
-          ${wave(m, { bars: 72, cls: 'sm' })}
-        </div>
-      </div>
-    </div>
-    <footer class="post-foot">
-      ${likeBtn(m)}
-      <a class="ghost-btn" href="/mix/${m.id}#comments">${icon('comment')}${fmtCount(m.comments)}</a>
-      <span class="ghost-btn static">${icon('plays')}${fmtCount(m.plays)}</span>
-      <button class="ghost-btn" data-share="/mix/${m.id}">${icon('share')}Share</button>
-    </footer>
-  </article>`;
-}
-
 export function djCard(d) {
   return `<article class="dcard">
     <a class="dcard-link" href="/u/${esc(d.handle)}">${avatar(d, 'lg')}
       <span class="dcard-name">${esc(d.name)}</span>
       <span class="dcard-meta">${icon('pin')}${esc(cityName(d.city))}${d.km != null ? ` · ${km(d.km)}` : ''}</span>
     </a>
-    <div class="dcard-genres">${(d.genres || []).slice(0, 2).map(g => `<span class="tag">${esc(genreName(g))}</span>`).join('')}${d.bookable ? '<span class="tag hot">Taking bookings</span>' : ''}</div>
+    <div class="dcard-genres">${(d.genres || []).slice(0, 2).map(g => `<span class="tag">${esc(genreName(g))}</span>`).join('')}</div>
     ${followBtn(d, 'sm')}
   </article>`;
 }
@@ -204,16 +178,55 @@ export function friendRow(x) {
   </div>`;
 }
 
-export function gigCard(g) {
-  const d = new Date(g.date + 'T12:00:00');
-  return `<article class="gig">
-    <div class="gig-date"><span>${d.toLocaleDateString(undefined, { month: 'short' })}</span><strong>${d.getDate()}</strong><span>${d.toLocaleDateString(undefined, { weekday: 'short' })}</span></div>
-    <div class="gig-main">
-      <div class="strong">${esc(g.venue)}</div>
-      <div class="dim small">${icon('pin')}${esc(cityName(g.city))}${g.km != null ? ` · ${km(g.km)}` : ''}</div>
-      <a class="gig-dj" href="/u/${esc(g.dj.handle)}">${avatar(g.dj, 'xs')}${esc(g.dj.name)}</a>
+const dateParts = d => { const x = new Date(d + 'T12:00:00'); return { mon: x.toLocaleDateString(undefined, { month: 'short' }), day: x.getDate(), wk: x.toLocaleDateString(undefined, { weekday: 'short' }) }; };
+export function whenLabel(e) {
+  const t = new Date(); t.setHours(12, 0, 0, 0);
+  const d = new Date(e.date + 'T12:00:00');
+  const days = Math.round((d - t) / 86400000);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days < 7 ? d.toLocaleDateString(undefined, { weekday: 'long' }) : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return `${day} · ${e.time}`;
+}
+
+export function rsvpBtn(e, cls = '') {
+  const on = session.going.has(e.id);
+  return `<button class="rsvp ${on ? 'on' : ''} ${cls}" data-rsvp="${e.id}" aria-pressed="${on}">${on ? icon('check') + 'Going' : icon('plus') + 'I’m going'}</button>`;
+}
+
+export function goingLine(e) {
+  const f = e.friendsGoing || [];
+  const who = f.length ? `<span class="stack-av">${f.slice(0, 3).map(u => avatar(u, 'xs')).join('')}</span>${esc(f[0].name)}${f.length > 1 ? ` +${f.length - 1}` : ''} going` : `${fmtCount(e.going)} going`;
+  return `<span class="going" data-going="${e.id}">${who}</span>`;
+}
+
+const eventArt = e => { const a = mixArt({ id: 'ev-' + e.id, genre: e.genre }); return `--c1:${a.c1};--c2:${a.c2};--c3:${a.c3};--x:${a.x}%;--y:${a.y}%`; };
+
+export function eventCard(e) {
+  const d = dateParts(e.date);
+  return `<article class="ecard">
+    <a class="ecard-top" href="/event/${e.id}" style="${eventArt(e)}">
+      <span class="ecard-date"><span>${d.mon}</span><strong>${d.day}</strong></span>
+      <span class="chip-genre">${esc(genreName(e.genre))}</span>
+      <span class="ecard-price">${esc(e.price || '')}</span>
+    </a>
+    <div class="ecard-body">
+      <a class="ecard-title" href="/event/${e.id}">${esc(e.title)}</a>
+      <div class="dim small">${esc(whenLabel(e))} · ${esc(e.venue)}</div>
+      <div class="dim small">${icon('pin')}${esc(cityName(e.city))}${e.km != null && e.km < 1000 ? ` · ${km(e.km)}` : ''}</div>
+      <div class="ecard-foot">${goingLine(e)}${rsvpBtn(e, 'sm')}</div>
     </div>
-    ${g.link ? `<a class="btn sm" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">Tickets</a>` : ''}
+  </article>`;
+}
+
+export function eventRow(e) {
+  const d = dateParts(e.date);
+  return `<article class="erow">
+    <a class="gig-date" href="/event/${e.id}"><span>${d.mon}</span><strong>${d.day}</strong><span>${d.wk}</span></a>
+    <div class="erow-main">
+      <a class="strong ellipsis" href="/event/${e.id}">${esc(e.title)}</a>
+      <div class="dim small ellipsis">${esc(e.time)} · ${esc(e.venue)}, ${esc(cityName(e.city))}${e.km != null && e.km < 1000 ? ` · ${km(e.km)}` : ''}</div>
+      <div class="dim small ellipsis">${e.lineup.map(u => esc(u.name)).join(', ')}${e.price ? ` · ${esc(e.price)}` : ''}</div>
+    </div>
+    <div class="erow-side">${goingLine(e)}${rsvpBtn(e, 'sm')}</div>
   </article>`;
 }
 
@@ -263,11 +276,12 @@ export function closeModal() {
 }
 
 export function requireAuth(reason) {
+  // Guests can browse everything; only personal actions ask them to join.
   if (session.me) return true;
   openModal(`<div class="modal-body center">
     <div class="logo-mark big" aria-hidden="true"></div>
     <h2>${esc(reason)}</h2>
-    <p class="dim">Join Cueup to heart mixes, follow DJs, comment and see what your friends are playing.</p>
+    <p class="dim">It’s free. Heart mixes, follow DJs, save events and see what your friends are into.</p>
     <div class="stack-btns">
       <a class="btn primary wide" href="/join">Create a free account</a>
       <a class="btn wide" href="/login">Log in</a>

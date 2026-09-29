@@ -1,7 +1,7 @@
 /* Demo world for a fresh database. Every DJ, listener, mix, venue and comment here is fictional.
    Demo accounts can't be logged into with a password; the "Try the demo" buttons use them. */
 import crypto from 'node:crypto';
-import { GENRE_INDEX, makeTracklist, rng, pick } from '../public/js/shared.js';
+import { GENRE_INDEX, CITY_INDEX, makeTracklist, venueCoords, rng, pick } from '../public/js/shared.js';
 
 const DAY = 86400000;
 
@@ -126,14 +126,38 @@ const GENRE_COMMENTS = {
   hiphop: ['Golden era vibes', 'Those scratches though'],
 };
 
-const VENUES = ['The Basement', 'Warehouse 9', 'Rooftop 21', 'Unit 4', 'The Yard', 'Lot 22', 'Sunset Deck', 'Pier Sixteen', 'The Engine Room', 'Studio Bar', 'Garden Club', 'Arch 7'];
+const VENUES = ['The Basement', 'Warehouse 9', 'Rooftop 21', 'Unit 4', 'The Yard', 'Lot 22', 'Sunset Deck', 'Pier Sixteen', 'The Engine Room', 'Studio Bar', 'Garden Club', 'Arch 7', 'The Greenhouse', 'Dockside', 'Hall 3', 'Courtyard Social'];
+
+const EVENT_NAMES = {
+  amapiano: ['Amapiano Sundays', 'Log Drum Social', 'Piano Picnic', 'Yano Night'],
+  'afro-house': ['Afro House Sunset', 'Spirit Sessions', 'Sunrise Ritual', 'Drum Circle Day Party'],
+  afrobeats: ['Owambe Night', 'Afrobeats Brunch', 'Detty Friday', 'Jollof & Jams'],
+  house: ['Rooftop House Party', 'Deep Sundays', 'Jack Your Body', 'Disco Brunch'],
+  techno: ['Warehouse Rave', 'Basement 4AM', 'Concrete Club Night', 'Industrial Night'],
+  dnb: ['Jungle Night', 'Rollers Only', 'Bass Pressure', 'Liquid Social'],
+  hiphop: ['Block Party', 'Throwback Thursday', 'Cypher Night', 'Boom Bap Social'],
+  lofi: ['Lo-Fi Listening Party', 'Chill Beats Café', 'Beats & Coffee', 'Vinyl Afternoon'],
+};
+const EVENT_BLURBS = [
+  'Doors open early, dancing until close. Come early for the warm-up.',
+  'A proper night out with a sound system to match. Bring your friends.',
+  'Good music, good people, no dress code. Just come ready to move.',
+  'Our monthly favourite is back. Last one sold out, so don’t sleep on it.',
+];
+const PRICES = { UK: ['£', 5, 25], Nigeria: ['₦', 5000, 20000], Ghana: ['GH₵', 50, 200], 'South Africa': ['R', 100, 300], Kenya: ['KSh ', 1000, 3000], Germany: ['€', 10, 25], Netherlands: ['€', 10, 25], France: ['€', 10, 25], Spain: ['€', 20, 60], UAE: ['AED ', 50, 150], USA: ['$', 15, 40], Canada: ['CA$', 15, 40], Japan: ['¥', 2000, 4000] };
+function priceFor(cityId, r) {
+  if (r() < 0.25) return 'Free';
+  const [cur, lo, hi] = PRICES[CITY_INDEX[cityId].country] || ['$', 10, 30];
+  const step = hi >= 1000 ? 500 : 5;
+  return cur + (Math.round((lo + r() * (hi - lo)) / step) * step).toLocaleString('en');
+}
 
 const newId = () => crypto.randomBytes(8).toString('base64url');
 
 export function seed() {
   const now = Date.now();
   const r = rng('cueup-seed');
-  const users = [], mixes = [], likes = [], follows = [], comments = [], plays = [];
+  const users = [], mixes = [], likes = [], follows = [], comments = [], plays = [], events = [], rsvps = [];
   const byHandle = {};
   const lockedPassword = () => ({ salt: crypto.randomBytes(16).toString('hex'), hash: crypto.randomBytes(64).toString('hex') });
 
@@ -144,15 +168,8 @@ export function seed() {
       dj: {
         bio, genres, bookable, baseFollowers: Math.floor(3000 + r() * 40000),
         links: { booking: `bookings+${handle}@example.com`, instagram: '', soundcloud: '', website: '' },
-        gigs: [],
       },
     };
-    const n = Math.floor(r() * 3) + (bookable ? 1 : 0);
-    for (let i = 0; i < n; i++) {
-      const d = new Date(now + Math.floor(3 + r() * 40) * DAY);
-      u.dj.gigs.push({ id: newId(), date: d.toISOString().slice(0, 10), venue: pick(r, VENUES), city: r() < 0.8 ? city : pick(r, DJS)[2], link: '', demo: true });
-    }
-    u.dj.gigs.sort((a, b) => a.date.localeCompare(b.date));
     users.push(u); byHandle[handle] = u;
   }
   byHandle['kemi-kuts'].demoLogin = 'dj';
@@ -204,5 +221,26 @@ export function seed() {
   }
   comments.sort((a, b) => a.at - b.at);
 
-  return { version: 1, createdAt: now, users, mixes, likes, follows, comments, plays, presence: {}, sessions: {} };
+  // Events: 1-3 per DJ, mostly in their home city, over the next six weeks. Lineups add a DJ who shares a genre.
+  for (const d of djs) {
+    const n = 1 + Math.floor(r() * 3);
+    for (let i = 0; i < n; i++) {
+      const city = r() < 0.85 ? d.city : pick(r, djs).city;
+      const genre = pick(r, d.dj.genres);
+      const guest = pick(r, djs.filter(o => o !== d && o.dj.genres.includes(genre)).concat([d]));
+      const id = newId();
+      events.push({
+        id, title: pick(r, EVENT_NAMES[genre]), hostId: d.id, lineup: [...new Set([d.id, guest.id])], genre,
+        date: new Date(now + Math.floor(1 + r() * 42) * DAY).toISOString().slice(0, 10), time: pick(r, ['14:00', '18:00', '20:00', '21:00', '22:00', '23:00']),
+        venue: pick(r, VENUES), city, ...venueCoords(city, id), price: priceFor(city, r), link: '', description: pick(r, EVENT_BLURBS),
+        baseGoing: Math.floor(15 + r() * 380), demo: true, createdAt: now - Math.floor(r() * 10) * DAY,
+      });
+    }
+  }
+  events.sort((a, b) => a.date.localeCompare(b.date));
+  for (const u of listeners) {
+    for (const e of events) if (e.city === u.city && r() < 0.45) rsvps.push({ userId: u.id, eventId: e.id, at: now - Math.floor(r() * 5) * DAY });
+  }
+
+  return { version: 2, createdAt: now, users, mixes, likes, follows, comments, plays, events, rsvps, presence: {}, sessions: {} };
 }

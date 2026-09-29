@@ -17,22 +17,16 @@ On the landing page, **Try the demo** signs you in as a listener, Ayo from Londo
 
 `npm run reset` wipes all data and starts again from the demo world.
 
-## Features
+## What’s where
 
-**Listeners**
-- Personalised home: Picked for you (genres, hearts, follows, what friends like), New from DJs you follow, Your friends are hearting, Because you like…, Hot in your city, Trending
-- Friends listening: see who's playing what right now, with a live indicator
-- DJs near you and Parties near you, based on your city (or "Use my location")
-- Heart mixes, follow DJs and friends, and post timestamped comments. Comments appear on the waveform and pop up in Now Playing when the mix reaches them.
-- Tracklists you can click to jump to a track. Previous/next skip between tracks inside a mix.
-- Search across mixes, DJs, people, cities and tracks inside mixes
-- Library (hearted, following, history), Continue listening, Up next queue, Mac media keys
+- **Home**: short on purpose. Pick up where you left off, Picked for you, New from DJs you follow, what’s on near you this week, and genres.
+- **Explore**: genres, trending, fresh drops, hot in your city, DJs to follow.
+- **Events**: parties and DJ sets near you, as a **list** (grouped by day) or a **heatmap** (brighter areas have more people going). Filter by city, date and genre. Tap **I’m going** to save one, and add it to your calendar.
+- **Friends**: who’s listening right now, where friends are going out, what they’re hearting, and people you might know.
+- **Library** (in the menu): hearted mixes, who you follow, and history.
+- **Mix pages**: tracklist you can jump around, and timestamped comments that appear on the waveform and pop up in Now Playing.
 
-**DJs**
-- Studio with plays, hearts, followers, comments and latest comments
-- Upload mixes (MP3, M4A, WAV, FLAC or OGG, up to 600 MB) with cover art, genre, description and a pasted tracklist (`0:00 Artist - Title` per line)
-- Edit or delete mixes
-- DJ profile: bio, genres, Instagram/SoundCloud/website links, a "Taking bookings" toggle with a booking email or link, and upcoming sets
+DJ features stay out of the way for listeners. The only entry points are a small “Are you a DJ?” strip at the bottom of the landing page (`/join?dj=1`) and **Become a DJ** in Settings. DJs get a **Studio** to upload mixes, post events, and edit their profile (bio, genres, links and an optional booking contact).
 
 **Keyboard:** Space play/pause · ←/→ seek 15s · Shift+←/→ previous/next track · L heart · M mute · F Now Playing · / search · Esc close
 
@@ -54,7 +48,8 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 
 - Accounts use scrypt-hashed passwords and HTTP-only session cookies. Write requests need a custom header, which blocks cross-site form posts.
 - Demo mixes have no audio files. The browser generates each one live in its genre's style, following its tracklist. Uploaded mixes play the real file, with seeking.
-- "Friends listening" uses a heartbeat sent while you play. Demo listeners get a simulated "now playing" so the feature isn't empty.
+- "Listening now" uses a heartbeat sent while you play. Demo listeners get a simulated "now playing" so the feature isn't empty.
+- Maps use Leaflet with OpenStreetMap tiles (darkened in CSS) and the leaflet.heat plugin, loaded only when a map is shown. OpenStreetMap’s free tiles are fine for testing; switch to a keyed tile provider (MapTiler, Stadia, Mapbox) before launch.
 
 ## Before this goes public
 
@@ -63,6 +58,7 @@ This is a working prototype, not production infrastructure. To launch it you'd n
 - **A real database and file storage** (for example Postgres plus S3 or R2) in place of the JSON file and local folder.
 - **Email verification, password reset, reporting and moderation for comments**, and rate limiting.
 - **HTTPS**, and the `Secure` flag on the session cookie.
+- **Ticketing**, if you want to sell tickets rather than link out to them.
 - **A trademark check on the name "Cueup"** before you commit to it.
 
 All DJs, listeners, mixes, venues and comments in the demo are fictional. Booking emails use example.com.

@@ -66,6 +66,14 @@ export function distanceKm(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+// A stable spot for a venue somewhere within ~7 km of its city centre.
+export function venueCoords(cityId, seed) {
+  const c = CITY_INDEX[cityId];
+  const r = rng(seed + ':venue');
+  const ang = r() * Math.PI * 2, d = Math.sqrt(r()) * 0.065;
+  return { lat: +(c.lat + d * Math.cos(ang)).toFixed(5), lng: +(c.lng + (d * Math.sin(ang)) / Math.cos((c.lat * Math.PI) / 180)).toFixed(5) };
+}
+
 export function nearestCity(lat, lng) {
   let best = CITIES[0], d = Infinity;
   for (const c of CITIES) { const k = distanceKm({ lat, lng }, c); if (k < d) { d = k; best = c; } }
