@@ -274,5 +274,45 @@ export function seed() {
     for (const e of events) if (e.city === u.city && r() < 0.45) rsvps.push({ userId: u.id, eventId: e.id, at: now - Math.floor(r() * 5) * DAY });
   }
 
-  return { version: 3, createdAt: now, users, mixes, likes, follows, comments, plays, events, rsvps, presence: {}, sessions: {} };
+  const db = { version: 4, createdAt: now, users, mixes, likes, follows, comments, plays, events, rsvps, presence: {}, sessions: {} };
+  addPastNights(db, now);
+  return db;
+}
+
+// Past London nights the demo listener went to, each with an official recording posted by its host.
+// host, guest, genre, days ago, minutes, plays
+const PAST_NIGHTS = [
+  ['kemi-kuts', 'lagoon-kid', 'amapiano', 9, 74, 38400],
+  ['nightbus', 'nightbus', 'dnb', 16, 62, 21900],
+  ['kade-mercer', 'kade-mercer', 'tech-house', 23, 88, 27100],
+];
+
+export function addPastNights(db, now) {
+  const r = rng('cueup-past-nights');
+  const byHandle = Object.fromEntries(db.users.map(u => [u.handle, u]));
+  const londoners = db.users.filter(u => !u.dj && u.city === 'london');
+  for (const [host, guest, genre, daysAgo, minutes, playCount] of PAST_NIGHTS) {
+    const h = byHandle[host];
+    if (!h) continue;
+    const id = newId();
+    const title = pick(r, EVENT_NAMES[genre]);
+    const venue = pick(r, VENUES);
+    db.events.push({
+      id, title, hostId: h.id, lineup: [...new Set([h.id, (byHandle[guest] || h).id])], genre,
+      date: new Date(now - daysAgo * DAY).toISOString().slice(0, 10), time: '22:00', venue, city: 'london', ...venueCoords('london', id),
+      price: '', link: '', description: pick(r, EVENT_BLURBS), baseGoing: Math.floor(120 + r() * 400), demo: true, past: true, createdAt: now - (daysAgo + 20) * DAY,
+    });
+    for (const u of londoners) {
+      if ((u.demoLogin === 'listener' || r() < 0.5) && !db.rsvps.some(x => x.userId === u.id && x.eventId === id)) db.rsvps.push({ userId: u.id, eventId: id, at: now - (daysAgo + 5) * DAY });
+    }
+    const g = GENRE_INDEX[genre];
+    const mixId = `live-${id}`;
+    const bpm = g.bpm + Math.round((rng(mixId)() - 0.5) * 4);
+    const { tracks, duration } = makeTracklist(mixId, bpm, minutes);
+    db.mixes.push({
+      id: mixId, title: `Live at ${title}`, genre, bpm, duration, tracks, djId: h.id, status: 'live', audio: null, cover: null, eventId: id,
+      description: `The official recording from ${title} at ${venue}, London. ${MOODS[genre]}`,
+      createdAt: now - (daysAgo - 2) * DAY, plays: playCount, baseLikes: Math.floor(playCount * 0.05),
+    });
+  }
 }

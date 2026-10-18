@@ -1,6 +1,8 @@
 /* Pages. Each view fetches what it needs and returns { title, html, after? }. */
 import { GENRES, GENRE_INDEX, CITIES, CITY_INDEX, nearestCity, userArt, mixArt } from './shared.js';
-import { api, session, setMe, uploadFile } from './api.js';
+import { api, session, setMe, uploadFile, uploadResumable } from './api.js';
+import { computePeaks } from './peaks.js';
+import { importTracklist } from './tracklist-import.js';
 import * as Theme from './theme.js';
 import { remember, continueList, player, currentTime } from './player.js';
 import {
@@ -176,8 +178,8 @@ export async function viewHome() {
   const h = await api('/api/home');
   const cont = continueList();
   remember(cont);
-  remember(h.picked);
   remember(h.following);
+  remember(h.nights);
   const city = cityName(me.city);
   return {
     title: 'Home · Cueup',
@@ -185,16 +187,34 @@ export async function viewHome() {
         <div><div class="eyebrow">${greeting()}</div><h1>Hey ${esc(firstName(me.name))}.</h1></div>
         <a class="loc-chip" href="/settings" title="Change city">${icon('pin')}${esc(city)}</a>
       </header>
-      ${h.plans.length ? `<section class="plans"><h2 class="plans-title">${icon('calendar')}Your plans</h2><div class="plans-row">${h.plans.map(e => `<a class="plan" href="/event/${e.id}"><span class="plan-when">${esc(whenLabel(e))}</span><strong>${esc(e.title)}</strong><span class="dim small">${esc(e.venue)}${e.friendsGoing.length ? ` · ${esc(e.friendsGoing[0].name)}${e.friendsGoing.length > 1 ? ` +${e.friendsGoing.length - 1}` : ''} going` : ''}</span></a>`).join('')}</div></section>` : ''}
       ${cont.length ? rail('Pick up where you left off', cont.map(mixCard).join('')) : ''}
-      ${mixRail('Picked for you', h.picked, { sub: 'Based on the genres and mixes you like' })}
       ${h.following.length ? mixRail('New from DJs you follow', h.following, { link: '/library?tab=following' })
         : `<section class="nudge">${icon('plus')}<div><strong>Follow a few DJs</strong><p class="dim small">Their new mixes will show up here.</p></div><a class="btn sm" href="/explore">Find DJs</a></section>`}
+      ${mixRail('From nights you were at', h.nights, { sub: 'Official recordings of events you went to' })}
       <section class="section">
         <div class="sec-row"><h2 class="sec-title">What’s on near ${esc(city)}</h2><a class="see-all" href="/events">All events</a></div>
         ${h.events.length ? `<div class="egrid">${h.events.map(eventCard).join('')}</div>` : '<p class="dim">Nothing announced nearby yet.</p>'}
       </section>
       <section class="section"><div class="sec-row"><h2 class="sec-title">Browse by genre</h2><a class="see-all" href="/genres">All genres</a></div><div class="gtiles compact">${GENRES.map(g => genreTile(g)).join('')}</div></section>`,
+  };
+}
+
+/* ---------- plans ---------- */
+
+export async function viewPlans() {
+  const { events } = await api('/api/plans');
+  const groups = [];
+  for (const e of events) {
+    const label = whenLabel(e).split(' · ')[0];
+    const g = groups.at(-1);
+    if (g && g.label === label) g.items.push(e); else groups.push({ label, items: [e] });
+  }
+  return {
+    title: 'Plans · Cueup',
+    html: `<header class="page-head"><h1>Your plans</h1><p class="dim">Events you’re going to.</p></header>
+      ${groups.length
+        ? groups.map(g => `<section class="day-group"><h2 class="day-label">${esc(g.label)}</h2><div class="erows">${g.items.map(eventRow).join('')}</div></section>`).join('')
+        : emptyState('No plans yet', 'Tap “I’m going” on an event and it will show up here.', '<a class="btn primary" href="/events">Find events</a>')}`,
   };
 }
 
@@ -280,7 +300,7 @@ export async function viewGenre({ id, query }) {
 
 /* ---------- mix page ---------- */
 
-export async function viewMix({ id }) {
+export async function viewMix({ id, query }) {
   const r = await api(`/api/mixes/${encodeURIComponent(id)}`).catch(e => (e.status === 404 ? null : Promise.reject(e)));
   if (!r) return viewNotFound('That mix doesn’t exist or was removed.');
   const m = r.mix, dj = r.dj;
@@ -296,6 +316,7 @@ export async function viewMix({ id }) {
           <div class="mix-info">
             <div class="mix-eyebrow"><a class="tag" href="/genre/${m.genre}">${esc(genreName(m.genre))}</a><span class="dim small">${timeAgo(m.createdAt)}${m.status !== 'live' ? ' · <strong>Draft: audio still uploading</strong>' : ''}</span></div>
             <h1>${esc(m.title)}</h1>
+            ${m.recordedAt ? `<a class="recorded" href="/event/${esc(m.recordedAt.id)}">${icon('disc')}<span>Official recording · <strong>${esc(m.recordedAt.title)}</strong>, ${esc(m.recordedAt.venue)}, ${esc(cityName(m.recordedAt.city))} · ${esc(new Date(m.recordedAt.date + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))}</span></a>` : ''}
             <div class="mix-dj">${avatar(m.dj, 'sm')}<div>${userLink(m.dj)}<div class="dim small">${esc(cityName(m.dj.city))} · ${fmtCount(dj?.followers || 0)} followers</div></div>${followBtn(m.dj, 'sm')}</div>
             <div class="mix-stats"><span>${icon('plays')}${fmtCount(m.plays)} plays</span><span>${icon('heart')}<span data-like-count="${m.id}">${fmtCount(m.likes)}</span> hearts</span><span>${icon('comment')}${fmtCount(comments.length)} comments</span><span>${fmtDur(m.duration)}${m.bpm ? ` · ${m.bpm} BPM` : ''}</span></div>
             <div class="mix-actions">
@@ -303,7 +324,8 @@ export async function viewMix({ id }) {
               ${likeBtn(m, 'pillish')}
               <button class="btn" data-play-next="${m.id}">${icon('queue')}Play next</button>
               <button class="btn" data-share="/mix/${m.id}">${icon('share')}Share</button>
-              ${own ? `<a class="btn" href="/studio/edit/${m.id}">${icon('edit')}Edit</a>` : ''}
+              ${m.status === 'live' ? `<button class="btn" data-share-card="${m.id}">${icon('camera')}Share card</button>` : ''}
+              ${own ? `<a class="btn" href="/studio/edit/${m.id}">${icon('edit')}Edit</a>` : `<button class="icon-btn" data-report="mix:${m.id}" aria-label="Report this mix" title="Report">${icon('flag')}</button>`}
             </div>
           </div>
         </div>
@@ -339,6 +361,11 @@ export async function viewMix({ id }) {
       ${mixRail(`More ${esc(genreName(m.genre))}`, r.related, { link: `/genre/${m.genre}` })}`,
     after(root) {
       if (location.hash === '#comments') $('#comments', root)?.scrollIntoView();
+      // Straight after an upload, offer the promo cards.
+      if (query?.get('card') && own && m.status === 'live') {
+        history.replaceState(null, '', `/mix/${m.id}`);
+        import('./sharecard.js').then(x => x.openShareCard(m, { justUploaded: true }));
+      }
       const form = $('#composer', root);
       if (!form) return;
       const stamp = $('#stamp-time', form);
@@ -375,7 +402,8 @@ export function commentHtml(c, m) {
     <a href="/u/${esc(c.user.handle)}">${avatar(c.user, 'md')}</a>
     <div class="comment-main">
       <div class="comment-top">${userLink(c.user)}${c.t != null ? `<button class="stamp" data-seek="${m.id}" data-t="${c.t}">at ${fmtTime(c.t)}</button>` : ''}<span class="dim small">${timeAgo(c.at)}</span>
-        ${canDelete ? `<button class="icon-btn xs" data-delete-comment="${c.id}" aria-label="Delete comment">${icon('trash')}</button>` : ''}</div>
+        ${canDelete ? `<button class="icon-btn xs" data-delete-comment="${c.id}" aria-label="Delete comment">${icon('trash')}</button>` : ''}
+        ${session.me?.id !== c.userId ? `<button class="icon-btn xs comment-report" data-report="comment:${c.id}" aria-label="Report comment" title="Report">${icon('flag')}</button>` : ''}</div>
       <p>${esc(c.text)}</p>
     </div></div>`;
 }
@@ -408,7 +436,7 @@ export async function viewProfile({ handle }) {
           <div class="profile-counts"><span><b>${fmtCount(u.followers)}</b> followers</span><span><b>${fmtCount(u.followingCount)}</b> following</span>${u.isDj ? `<span><b>${r.mixes.length}</b> mixes</span>` : ''}</div>
         </div>
         <div class="profile-actions">
-          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Studio</a>` : ''}` : followBtn(u)}
+          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Studio</a>` : ''}` : `${followBtn(u)}<button class="icon-btn" data-report="user:${u.id}" aria-label="Report ${esc(u.name)}" title="Report">${icon('flag')}</button>`}
         </div>
       </div>
       ${linkChips ? `<div class="link-row">${linkChips}</div>` : ''}
@@ -569,7 +597,7 @@ export async function viewEvent({ id }) {
               ${e.link ? `<a class="btn" href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">Tickets</a>` : ''}
               <a class="btn" href="${icsHref(e)}" download="${esc(e.title)}.ics">${icon('calendar')}Add to calendar</a>
               <button class="btn" data-share="/event/${e.id}">${icon('share')}Share</button>
-              ${r.own ? `<a class="btn" href="/studio/event/${e.id}">${icon('edit')}Edit</a>` : ''}
+              ${r.own ? `<a class="btn" href="/studio/event/${e.id}">${icon('edit')}Edit</a>` : `<button class="icon-btn" data-report="event:${e.id}" aria-label="Report this event" title="Report">${icon('flag')}</button>`}
             </div>
           </div>
         </div>
@@ -582,6 +610,8 @@ export async function viewEvent({ id }) {
               <div><strong data-going="${e.id}">${fmtCount(e.going)} going</strong>${session.me?.privateGoing ? '<div class="private-tag">Your going is private</div>' : ''}<div class="dim small">${e.friendsGoing.length ? `including ${e.friendsGoing.map(u => esc(u.name)).join(', ')}` : 'Be the first of your friends'}</div></div>
             </div>
           </section>
+          ${r.recordings.length ? `<section class="section"><h2 class="sec-title">${icon('disc')}Official recordings</h2><p class="dim sec-sub">Posted by the people who played this night.</p>${mixRows(r.recordings)}</section>`
+            : r.past && (r.own || r.lineup.some(u => u.id === session.me?.id)) ? `<section class="nudge">${icon('upload')}<div><strong>Post the recording</strong><p class="dim small">Upload your set from this night and it shows up here as the official recording.</p></div><a class="btn sm" href="/studio/upload?event=${esc(e.id)}">Upload</a></section>` : ''}
           ${e.description ? `<section class="section"><h2 class="sec-title">About</h2><p class="prewrap lead">${esc(e.description)}</p></section>` : ''}
           <section class="section"><h2 class="sec-title">Lineup</h2><div class="dgrid">${r.lineup.map(djCard).join('')}</div></section>
         </div>
@@ -709,6 +739,7 @@ export async function viewJoin({ query }) {
           <label class="field"><span>Name</span><input name="name" autocomplete="name" maxlength="40" required></label>
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+          ${session.inviteOnly ? `<label class="field"><span>Invite code</span><input name="invite" autocomplete="off" autocapitalize="characters" required value="${esc(query.get('invite') || '')}"><small class="dim">Cueup is invite-only while we test it.</small></label>` : ''}
           <div class="field"><span>City</span><div class="with-btn">${cityPicker('london', { id: 'join-city' })}<button type="button" class="btn sm" data-locate="#join-city">${icon('pin')}Locate</button></div><small class="dim">So we can show you events nearby.</small></div>
           <p class="form-error" hidden></p>
           <button class="btn primary wide lg" type="submit">Create account</button>
@@ -724,7 +755,7 @@ export async function viewJoin({ query }) {
         formError(form, '');
         const f = new FormData(form);
         try {
-          const { user } = await api('/api/signup', { method: 'POST', body: { name: f.get('name'), email: f.get('email'), password: f.get('password'), city: f.get('city'), isDj: f.get('role') === 'dj' } });
+          const { user } = await api('/api/signup', { method: 'POST', body: { name: f.get('name'), email: f.get('email'), password: f.get('password'), city: f.get('city'), isDj: f.get('role') === 'dj', invite: f.get('invite') || '' } });
           setMe(user);
           window.cueup.go('/welcome');
         } catch (err) { formError(form, err.message); }
@@ -741,7 +772,7 @@ export async function viewLogin() {
       <h1>Welcome back</h1>
       <form id="login" class="form">
         <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
-        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+        <label class="field"><span class="field-top">Password<a class="link small" href="/forgot">Forgot password?</a></span><input name="password" type="password" autocomplete="current-password" required></label>
         <p class="form-error" hidden></p>
         <button class="btn primary wide lg" type="submit">Log in</button>
       </form>
@@ -759,6 +790,129 @@ export async function viewLogin() {
           setMe(user);
           window.cueup.go(user.onboarded ? '/' : '/welcome');
         } catch (err) { formError(form, err.message); }
+      });
+    },
+  };
+}
+
+const authCard = (title, body) => `<div class="auth"><div class="auth-card">
+  <div class="logo"><span class="logo-mark"></span>cueup<sup class="tm" aria-label="trademark">™</sup></div>
+  <h1>${title}</h1>${body}</div></div>`;
+
+export async function viewForgot() {
+  return {
+    title: 'Reset password · Cueup',
+    html: authCard('Forgot your password?', `<p class="dim">Enter your email and we’ll send you a link to choose a new one.</p>
+      <form id="forgot" class="form">
+        <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
+        <p class="form-error" hidden></p>
+        <button class="btn primary wide lg" type="submit">Send reset link</button>
+      </form>
+      <p class="dim small center"><a class="link" href="/login">Back to log in</a></p>`),
+    after(root) {
+      const form = $('#forgot', root);
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        formError(form, '');
+        try {
+          await api('/api/password/forgot', { method: 'POST', body: { email: form.email.value } });
+          form.outerHTML = `<div class="notice">${icon('mail')}<div><strong>Check your inbox</strong><p class="dim small">If ${esc(form.email.value)} has a Cueup account, a reset link is on its way. It works for an hour. Check spam if it doesn’t arrive.</p></div></div>`;
+        } catch (err) { formError(form, err.message); }
+      });
+    },
+  };
+}
+
+export async function viewReset({ query }) {
+  const token = query.get('token') || '';
+  if (!token) return { redirect: '/forgot' };
+  return {
+    title: 'Choose a new password · Cueup',
+    html: authCard('Choose a new password', `<form id="reset" class="form">
+        <label class="field"><span>New password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+        <p class="form-error" hidden></p>
+        <button class="btn primary wide lg" type="submit">Save password</button>
+      </form>`),
+    after(root) {
+      history.replaceState(null, '', '/reset'); // keep the token out of history and screenshots
+      const form = $('#reset', root);
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        formError(form, '');
+        try {
+          const { user } = await api('/api/password/reset', { method: 'POST', body: { token, password: form.password.value } });
+          setMe(user);
+          toast('Password changed. You’re logged in.');
+          window.cueup.go(user.onboarded ? '/' : '/welcome');
+        } catch (err) { formError(form, err.message); }
+      });
+    },
+  };
+}
+
+export async function viewVerify({ query }) {
+  const token = query.get('token') || '';
+  try {
+    const { user } = await api('/api/verify', { method: 'POST', body: { token } });
+    setMe(user);
+    window.cueup.renderChrome();
+    return {
+      title: 'Email confirmed · Cueup',
+      html: authCard('You’re confirmed', `<p class="dim">Thanks${user.name ? `, ${esc(firstName(user.name))}` : ''}. You can now comment${user.dj ? ', upload mixes, post events and go live' : ' and post events'}.</p>
+        <a class="btn primary wide lg" href="${user.onboarded ? '/' : '/welcome'}">Continue</a>`),
+      after() { history.replaceState(null, '', '/verify'); },
+    };
+  } catch (err) {
+    return {
+      title: 'Confirm your email · Cueup',
+      html: authCard('That link didn’t work', `<p class="dim">${esc(err.message)}</p>
+        ${session.me && !session.me.emailVerified ? `<button class="btn primary wide lg" data-resend-verify>Send a new link</button>` : '<a class="btn primary wide lg" href="/login">Log in</a>'}`),
+    };
+  }
+}
+
+export async function viewAdmin() {
+  if (!session.me?.isAdmin) return viewNotFound();
+  const { reports } = await api('/api/admin/reports');
+  const open = reports.filter(r => r.status === 'open');
+  const done = reports.filter(r => r.status !== 'open');
+  const who = u => (u ? `<a class="link" href="/u/${esc(u.handle)}">${esc(u.name)}</a> <span class="dim">${esc(u.email)}</span>${u.strikes ? ` <span class="tag">${u.strikes} strike${u.strikes > 1 ? 's' : ''}</span>` : ''}${u.disabled ? ' <span class="tag warn">Suspended</span>' : ''}` : '<span class="dim">Gone</span>');
+  const row = r => {
+    const t = r.target;
+    const what = !t ? '<span class="dim">Already removed</span>'
+      : r.kind === 'comment' ? `<blockquote>${esc(t.text)}</blockquote>`
+      : `<a class="strong link" href="${esc(t.url)}">${esc(t.title)}</a>${t.status === 'removed' ? ' <span class="tag warn">Removed</span>' : ''}`;
+    const actions = r.status !== 'open' ? `<span class="dim small">${r.status === 'dismissed' ? 'Dismissed' : `Done: ${esc(r.action)}`} · ${timeAgo(r.resolvedAt)}</span>`
+      : `<div class="cta-row">
+          ${t ? (r.kind === 'mix' && r.reason === 'copyright' ? `<button class="btn sm danger" data-admin="${r.id}:remove-copyright">Remove + strike</button>` : '')
+            + `<button class="btn sm danger" data-admin="${r.id}:remove">${r.kind === 'user' ? 'Suspend' : 'Remove'}</button>` : ''}
+          ${t && r.kind !== 'user' && t.owner && !t.owner.disabled ? `<button class="btn sm" data-admin="${r.id}:suspend">Suspend owner</button>` : ''}
+          <button class="btn sm" data-admin="${r.id}:dismiss">Dismiss</button></div>`;
+    return `<article class="report-row${r.status === 'open' ? '' : ' done'}">
+      <div class="report-head"><span class="badge">${esc(r.kind)}</span><strong>${esc(r.reasonLabel)}</strong><span class="dim small">${timeAgo(r.at)}</span></div>
+      <div>${what}</div>
+      ${t?.owner ? `<div class="small">${r.kind === 'user' ? 'Account' : 'Posted by'} ${who(t.owner)}</div>` : ''}
+      ${r.claimant ? `<div class="small claimant"><b>Copyright notice</b> from ${esc(r.claimant.name)}${r.claimant.organisation ? ` (${esc(r.claimant.organisation)})` : ''}, <a class="link" href="mailto:${esc(r.claimant.email)}">${esc(r.claimant.email)}</a>. Signed “${esc(r.claimant.signature)}”.</div>`
+        : `<div class="small dim">Reported by ${who(r.reporter)}</div>`}
+      ${r.details ? `<p class="prewrap small">${esc(r.details)}</p>` : ''}
+      ${actions}
+    </article>`;
+  };
+  return {
+    title: 'Reports · Cueup',
+    html: `<header class="page-head"><h1>Reports</h1><p class="dim">${open.length ? `${open.length} waiting for review.` : 'Nothing waiting. Nice.'} Removing a mix after a copyright notice gives the DJ a strike; three strikes suspends the account.</p></header>
+      <div class="report-list">${open.map(row).join('') || emptyState('All clear', 'New reports show up here, and admins get an email.')}</div>
+      ${done.length ? `<h2 class="sec-title">Recently handled</h2><div class="report-list">${done.map(row).join('')}</div>` : ''}`,
+    after(root) {
+      root.addEventListener('click', async e => {
+        const b = e.target.closest('[data-admin]');
+        if (!b) return;
+        const [id, action] = b.dataset.admin.split(':');
+        const sure = { remove: 'Remove this for everyone?', 'remove-copyright': 'Remove this mix and give the DJ a copyright strike?', suspend: 'Suspend this account? They’ll be logged out and their profile hidden.' }[action];
+        if (sure && !confirm(sure)) return;
+        b.disabled = true;
+        try { await api(`/api/admin/reports/${id}`, { method: 'POST', body: { action } }); toast('Done'); window.cueup.go('/admin', { replace: true }); }
+        catch (err) { b.disabled = false; toast(err.message); }
       });
     },
   };
@@ -844,9 +998,24 @@ export async function viewSettings() {
       </section>
       <section class="form-card narrow">
         <h2>Account</h2>
-        <p class="dim">Signed in as ${esc(me.email)}${me.demo ? ' (demo account)' : ''}</p>
-        <button class="btn" data-logout>${icon('logout')}Log out</button>
-      </section>`,
+        <p class="dim">Signed in as ${esc(me.email)}${me.demo ? ' (demo account)' : me.emailVerified ? '' : ' · <b>not confirmed yet</b>'}</p>
+        <div class="cta-row">${!me.demo && !me.emailVerified ? `<button class="btn" data-resend-verify>${icon('mail')}Resend confirmation email</button>` : ''}<button class="btn" data-logout>${icon('logout')}Log out</button></div>
+      </section>
+      ${me.demo ? '' : `<form class="form-card narrow form" id="pw-form">
+        <h2>Change password</h2>
+        <label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
+        <label class="field"><span>New password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+        <p class="form-error" hidden></p>
+        <button class="btn" type="submit">Change password</button>
+        <p class="dim small">This logs you out everywhere else.</p>
+      </form>
+      <form class="form-card narrow form danger-zone" id="delete-form">
+        <h2>Delete account</h2>
+        <p class="dim">This permanently deletes your profile${me.dj ? ', your mixes and their audio, your events' : ''}, your comments and everything you’ve hearted. It can’t be undone.</p>
+        <label class="field"><span>Type your password to confirm</span><input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" hidden></p>
+        <button class="btn danger" type="submit">${icon('trash')}Delete my account</button>
+      </form>`}`,
     after(root) {
       bindChips(root);
       bindLocate(root);
@@ -862,6 +1031,27 @@ export async function viewSettings() {
         if (!b) return;
         Theme.setPref(b.dataset.themePref);
         for (const x of $$('[data-theme-pref]', root)) { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }
+      });
+      $('#pw-form', root)?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const f = e.target;
+        formError(f, '');
+        try {
+          await api('/api/password/change', { method: 'POST', body: { current: f.current.value, password: f.password.value } });
+          f.reset();
+          toast('Password changed');
+        } catch (err) { formError(f, err.message); }
+      });
+      $('#delete-form', root)?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const f = e.target;
+        formError(f, '');
+        if (!confirm('Delete your Cueup account and everything in it? This can’t be undone.')) return;
+        try {
+          await api('/api/me/delete', { method: 'POST', body: { password: f.password.value } });
+          setMe(null);
+          location.href = '/';
+        } catch (err) { formError(f, err.message); }
       });
       const form = $('#settings', root);
       form.addEventListener('submit', async e => {
@@ -890,6 +1080,7 @@ function becomeDjView() {
 export async function viewStudio() {
   if (!session.me.dj) return becomeDjView();
   const r = await api('/api/studio');
+  remember(r.mixes);
   const s = r.stats;
   const d = session.me.dj;
   const todo = [!d.bio && 'Add a bio', !r.mixes.length && 'Upload your first mix', !r.events.length && 'Post an event'].filter(Boolean);
@@ -911,10 +1102,11 @@ export async function viewStudio() {
             ${r.mixes.length ? `<div class="list">${r.mixes.map(m => `
               <div class="lrow" data-mix-id="${m.id}">
                 <div class="lrow-cover">${cover(m, 'sm')}${m.status === 'live' ? `<button class="lrow-play" data-play="${m.id}" aria-label="Play">${icon('play')}</button>` : ''}</div>
-                <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `<a href="/genre/${m.genre}">${esc(genreName(m.genre))}</a> · ${timeAgo(m.createdAt)}` : '<span class="tag warn">Draft: audio missing</span>'}</div></div>
+                <div class="lrow-main"><a class="strong ellipsis" href="/mix/${m.id}">${esc(m.title)}</a><div class="dim small">${m.status === 'live' ? `<a href="/genre/${m.genre}">${esc(genreName(m.genre))}</a> · ${timeAgo(m.createdAt)}` : `<a class="tag warn" href="/studio/edit/${m.id}">${m.audioUrl ? 'Draft: ready to publish' : 'Draft: finish uploading'}</a>`}</div></div>
                 <div class="lrow-stat dim small">${icon('plays')}${fmtCount(m.plays)}</div>
                 <div class="lrow-stat dim small">${icon('heart')}${fmtCount(m.likes)}</div>
                 <div class="lrow-stat dim small">${icon('comment')}${fmtCount(m.comments)}</div>
+                ${m.status === 'live' ? `<button class="icon-btn sm" data-share-card="${m.id}" aria-label="Share card for ${esc(m.title)}" title="Share card">${icon('camera')}</button>` : ''}
                 <a class="icon-btn sm" href="/studio/edit/${m.id}" aria-label="Edit ${esc(m.title)}">${icon('edit')}</a>
               </div>`).join('')}</div>` : emptyState('No mixes yet', 'Upload a full mix with its tracklist and it goes live straight away.', '<a class="btn primary" href="/studio/upload">Upload your first mix</a>')}
           </section>
@@ -1002,29 +1194,106 @@ function probeDuration(file) {
 
 const tracklistText = tracks => tracks.map(t => `${fmtTime(t.start)} ${t.artist ? t.artist + ' - ' : ''}${t.title}`).join('\n');
 
-export async function viewUpload() {
+// "Recorded at": past events this DJ hosted or played. Shown only when there are some.
+function recordedAtField(nights, selected) {
+  if (!nights.length) return '';
+  const date = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return `<label class="field"><span>Recorded at</span><select name="eventId">
+      <option value="">Not a recording of one of your events</option>
+      ${nights.map(e => `<option value="${esc(e.id)}" ${selected === e.id ? 'selected' : ''}>${esc(e.title)} · ${esc(e.venue)}, ${esc(cityName(e.city))} · ${date(e.date)}</option>`).join('')}
+    </select><small class="dim">Pick a night you hosted or played and this becomes its official recording, shown on the event page and to everyone who went.</small></label>`;
+}
+
+/* ---------- upload helpers ---------- */
+
+const TRACKLIST_FORMATS = '.cue,.csv,.nml,.txt,.m3u,.m3u8';
+
+function tracklistField(value = '') {
+  return `<div class="field">
+      <div class="field-top"><span>Tracklist</span><label class="btn ghost sm">${icon('upload')}Import from DJ software<input type="file" name="tracklistFile" accept="${TRACKLIST_FORMATS}" hidden></label></div>
+      <textarea name="tracklist" rows="8" class="mono" placeholder="0:00 Artist - Track title&#10;4:12 Artist - Next track&#10;1:02:30 Artist - Later track">${esc(value)}</textarea>
+      <small class="dim" data-tracklist-note>Import a CUE sheet, Serato or Traktor history, a Rekordbox or VirtualDJ export, or paste a list (from 1001Tracklists, say). Listeners can tap a track to jump to it.</small>
+    </div>`;
+}
+
+const tracklistLines = tracks => tracks.map(t => `${fmtTime(t.start)} ${t.artist ? t.artist + ' - ' : ''}${t.title}`).join('\n');
+
+// Reads an exported tracklist file (or a pasted list) into the textarea.
+function bindTracklist(form, getDuration, onChange) {
+  const note = form.querySelector('[data-tracklist-note]');
+  const fill = (text, name) => {
+    const r = importTracklist(text, name, getDuration());
+    if (!r.tracks.length) { toast('Couldn’t find any tracks in that'); return false; }
+    form.tracklist.value = tracklistLines(r.tracks);
+    note.innerHTML = `${r.tracks.length} tracks from your ${esc(r.format)}.${r.estimated ? ' <strong>It had no timings, so tracks are spread evenly. Adjust the times to match your mix.</strong>' : ''}`;
+    onChange?.();
+    return true;
+  };
+  form.tracklistFile.addEventListener('change', async () => {
+    const f = form.tracklistFile.files[0];
+    if (f) fill(await f.text(), f.name);
+    form.tracklistFile.value = '';
+  });
+  // A pasted list in another layout ("[04:29] Artist - Title", numbered lists…) gets tidied into Cueup's format.
+  form.tracklist.addEventListener('paste', () => setTimeout(() => {
+    const text = form.tracklist.value;
+    const tidy = /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}\s+\S/;
+    if (text.split(/\r?\n/).filter(Boolean).some(l => !tidy.test(l))) fill(text, '');
+    else onChange?.();
+  }, 0));
+  form.tracklist.addEventListener('input', () => onChange?.());
+}
+
+// A starter description from what Cueup already knows. The DJ can rewrite it; once they type, it's theirs.
+function starterDescription({ duration, genre, eventLabel, tracklist }) {
+  const g = GENRE_INDEX[genre];
+  if (!g || !duration) return '';
+  const mins = Math.round(duration / 60);
+  const length = mins >= 90 ? `${Math.round((mins / 60) * 2) / 2} hours` : `${mins} minutes`;
+  const artists = [...new Set(String(tracklist || '').split(/\r?\n/).map(l => /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}\s+(.+?)\s+[-–—]\s+/.exec(l)?.[1]).filter(Boolean))];
+  return `${length} of ${g.name.toLowerCase()} from ${session.me.name}${eventLabel ? `, recorded live at ${eventLabel}` : ''}. ${g.blurb}`
+    + (artists.length ? ` Featuring ${artists.slice(0, 3).join(', ')}${artists.length > 3 ? ' and more' : ''}.` : '');
+}
+
+function miniWave(peaks) {
+  const n = peaks.length, bw = 100 / n;
+  return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${peaks.map((v, i) => { const h = Math.max(4, (v / 255) * 100); return `<rect x="${(i * bw + bw * 0.15).toFixed(2)}" y="${((100 - h) / 2).toFixed(2)}" width="${(bw * 0.7).toFixed(2)}" height="${h.toFixed(2)}"/>`; }).join('')}</svg>`;
+}
+
+const isAudio = f => /^audio\//.test(f.type) || /\.(mp3|m4a|wav|flac|ogg|aac)$/i.test(f.name);
+const titleFrom = name => name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+
+export async function viewUpload({ query } = {}) {
   if (!session.me.dj) return becomeDjView();
+  const [{ events: nights }, defaults] = await Promise.all([api('/api/studio/nights'), api('/api/studio/upload-defaults')]);
+  const preset = query?.get('event') || '';
+  const genre0 = defaults.lastGenre;
   return {
     title: 'Upload a mix · Cueup',
     html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>Upload a mix</h1></header>
       <form id="upload" class="upload-form">
         <label class="drop" id="drop">
-          <input type="file" name="audio" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" hidden>
+          <input type="file" name="audio" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" multiple hidden>
           <span class="drop-icon">${icon('upload')}</span>
           <strong id="drop-title">Drop your mix here</strong>
-          <span class="dim small" id="drop-sub">MP3, M4A, WAV, FLAC or OGG, up to 600 MB. Or click to choose a file.</span>
+          <span class="dim small" id="drop-sub">MP3, M4A, WAV, FLAC or OGG, up to 600 MB. It starts uploading straight away. Drop several to save them all as drafts.</span>
+          <span class="drop-progress" id="drop-progress" hidden><span class="progress-bar"><i></i></span><span class="dim small" id="drop-label"></span></span>
+          <span class="drop-wave" id="drop-wave" hidden></span>
         </label>
-        <div class="upload-grid">
+        <div id="batch" class="batch" hidden></div>
+        <div class="upload-grid" id="details">
           <div class="cover-pick">
-            <label class="cover-drop" id="cover-drop"><input type="file" name="cover" accept="image/jpeg,image/png,image/webp" hidden><span id="cover-preview">${icon('camera')}<span>Add cover art</span><small class="dim">Optional. Square works best.</small></span></label>
+            <label class="cover-drop" id="cover-drop"><input type="file" name="cover" accept="image/jpeg,image/png,image/webp" hidden><span id="cover-preview">${defaults.lastCover ? `<img src="${esc(defaults.lastCover.url)}" alt="">` : `${icon('camera')}<span>Add cover art</span><small class="dim">Optional. Square works best.</small>`}</span></label>
+            ${defaults.lastCover ? `<label class="check reuse"><input type="checkbox" name="reuseCover" checked><span>Same cover as “${esc(defaults.lastCover.title)}”</span></label>` : ''}
           </div>
           <div class="form">
             <label class="field"><span>Title</span><input name="title" maxlength="90" required placeholder="e.g. Sunday Sessions Vol. 1"></label>
-            <label class="field"><span>Genre</span><select name="genre" required><option value="">Choose a genre</option>${GENRES.map(g => `<option value="${g.id}" ${(session.me.dj.genres[0] || session.me.genres[0]) === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
-            <label class="field"><span>Description</span><textarea name="description" rows="3" maxlength="1500" placeholder="Where was it recorded? What’s the vibe?"></textarea></label>
-            <label class="field"><span>Tracklist</span><textarea name="tracklist" rows="7" class="mono" placeholder="0:00 Artist - Track title&#10;4:12 Artist - Next track&#10;1:02:30 Artist - Later track"></textarea><small class="dim">One track per line, starting with its time. Listeners can tap a track to jump to it.</small></label>
+            <label class="field"><span>Genre</span><select name="genre" required><option value="">Choose a genre</option>${GENRES.map(g => `<option value="${g.id}" ${genre0 === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+            ${recordedAtField(nights, preset)}
+            ${tracklistField()}
+            <label class="field"><span>Description</span><textarea name="description" rows="3" maxlength="1500" placeholder="We’ll write a first draft once your file is in."></textarea><small class="dim" id="desc-note" hidden>Written for you from the genre, length and tracklist. Change anything.</small></label>
             <p class="form-error" hidden></p>
-            <div class="progress" hidden><div class="progress-bar"><i></i></div><span class="dim small" id="progress-label">Uploading…</span></div>
+            <p class="dim small">Only the title and genre are required. Everything else can wait.</p>
             <button class="btn primary lg" type="submit" disabled id="publish">Publish mix</button>
           </div>
         </div>
@@ -1032,47 +1301,138 @@ export async function viewUpload() {
     after(root) {
       const form = $('#upload', root);
       const drop = $('#drop', root);
-      let audio = null, duration = 0, coverFile = null;
-      const setAudio = async file => {
-        if (!file) return;
-        if (!/^audio\//.test(file.type) && !/\.(mp3|m4a|wav|flac|ogg|aac)$/i.test(file.name)) return toast('That doesn’t look like an audio file');
-        $('#drop-title', root).textContent = file.name;
-        $('#drop-sub', root).textContent = 'Reading length…';
-        duration = await probeDuration(file);
-        if (!duration) { $('#drop-sub', root).textContent = 'Couldn’t read this file. Try MP3 or M4A.'; audio = null; }
-        else {
-          audio = file;
-          $('#drop-sub', root).textContent = `${fmtDur(duration)} · ${(file.size / 1048576).toFixed(1)} MB`;
-          drop.classList.add('ready');
-          if (!form.title.value) form.title.value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-        }
-        $('#publish', root).disabled = !audio;
+      const publish = $('#publish', root);
+      let draft = null, duration = 0, coverFile = null, uploaded = false, publishing = false, descTouched = false, file = null;
+
+      const eventLabel = () => (form.eventId?.value ? form.eventId.selectedOptions[0].textContent.split(' · ')[0] : '');
+      const refreshDescription = () => {
+        if (descTouched || !duration) return;
+        const text = starterDescription({ duration, genre: form.genre.value, eventLabel: eventLabel(), tracklist: form.tracklist.value });
+        if (text) { form.description.value = text; $('#desc-note', root).hidden = false; }
       };
-      form.audio.addEventListener('change', () => setAudio(form.audio.files[0]));
-      ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+      form.description.addEventListener('input', () => { descTouched = true; $('#desc-note', root).hidden = true; });
+      form.genre.addEventListener('change', refreshDescription);
+      form.eventId?.addEventListener('change', refreshDescription);
+      bindTracklist(form, () => duration, refreshDescription);
+
+      const progress = (p, text) => {
+        $('#drop-progress', root).hidden = false;
+        $('.drop-progress .progress-bar i', root).style.width = (p * 100).toFixed(1) + '%';
+        $('#drop-label', root).textContent = text;
+      };
+      const warnLeave = e => { e.preventDefault(); e.returnValue = ''; };
+
+      const finish = () => { window.removeEventListener('beforeunload', warnLeave); toast('Your mix is live 🎉'); window.cueup.go(`/mix/${draft.id}?card=1`); };
+
+      const startUpload = () => {
+        uploaded = false;
+        window.addEventListener('beforeunload', warnLeave);
+        uploadResumable(draft.id, file,
+          p => progress(p, `Uploading… ${Math.round(p * 100)}%${publishing ? ' · publishing when done' : ''}`),
+          { onWaiting: w => w && ($('#drop-label', root).textContent = 'Connection lost. It will carry on by itself when you’re back online…') })
+          .then(r => {
+            uploaded = true;
+            window.removeEventListener('beforeunload', warnLeave);
+            progress(1, 'Uploaded');
+            drop.classList.add('ready');
+            if (publishing && r.mix?.status === 'live') finish();
+          })
+          .catch(err => {
+            window.removeEventListener('beforeunload', warnLeave);
+            $('#drop-label', root).innerHTML = `${esc(err.message)} <button type="button" class="linkish" id="retry">Try again</button>`;
+            $('#retry', root)?.addEventListener('click', e => { e.preventDefault(); startUpload(); });
+          });
+      };
+
+      const measure = async (f, mixId) => {
+        const peaks = await computePeaks(f);
+        if (!peaks) return;
+        await api(`/api/mixes/${mixId}`, { method: 'PATCH', body: { peaks } }).catch(() => {});
+        return peaks;
+      };
+
+      const single = async f => {
+        file = f;
+        $('#drop-title', root).textContent = f.name;
+        $('#drop-sub', root).textContent = 'Reading length…';
+        duration = await probeDuration(f);
+        if (!duration) { $('#drop-sub', root).textContent = 'Couldn’t read this file. Try MP3 or M4A.'; return; }
+        $('#drop-sub', root).textContent = `${fmtDur(duration)} · ${(f.size / 1048576).toFixed(1)} MB`;
+        if (!form.title.value) form.title.value = titleFrom(f.name);
+        try {
+          ({ mix: draft } = await api('/api/mixes', { method: 'POST', body: { title: form.title.value || titleFrom(f.name), genre: form.genre.value || genre0, duration, eventId: form.eventId?.value || null } }));
+        } catch (err) { formError(form, err.message); return; }
+        drop.classList.add('locked');
+        form.audio.disabled = true;
+        publish.disabled = false;
+        refreshDescription();
+        startUpload();
+        measure(f, draft.id).then(peaks => { if (peaks) { const w = $('#drop-wave', root); w.innerHTML = miniWave(peaks); w.hidden = false; } });
+      };
+
+      const batch = async files => {
+        $('#details', root).hidden = true;
+        drop.classList.add('locked');
+        form.audio.disabled = true;
+        $('#drop-title', root).textContent = `${files.length} mixes`;
+        $('#drop-sub', root).textContent = 'Each one is saved as a draft. Add details and publish them whenever you like.';
+        const list = $('#batch', root);
+        list.hidden = false;
+        list.innerHTML = files.map((f, i) => `<div class="batch-row" id="b${i}"><strong class="ellipsis">${esc(f.name)}</strong><span class="progress-bar"><i></i></span><span class="dim small" data-state>Waiting</span><span data-link></span></div>`).join('');
+        window.addEventListener('beforeunload', warnLeave);
+        for (const [i, f] of files.entries()) {
+          const row = $(`#b${i}`, list), state = $('[data-state]', row), bar = $('.progress-bar i', row);
+          try {
+            const d = await probeDuration(f);
+            if (!d) throw new Error('Couldn’t read this file');
+            const { mix } = await api('/api/mixes', { method: 'POST', body: { title: titleFrom(f.name), genre: genre0, duration: d } });
+            measure(f, mix.id);
+            await uploadResumable(mix.id, f, p => { bar.style.width = (p * 100).toFixed(1) + '%'; state.textContent = `${Math.round(p * 100)}%`; });
+            state.textContent = 'Saved as a draft';
+            $('[data-link]', row).innerHTML = `<a class="btn sm" href="/studio/edit/${mix.id}">Add details</a>`;
+          } catch (err) { state.textContent = err.message; row.classList.add('failed'); }
+        }
+        window.removeEventListener('beforeunload', warnLeave);
+        toast('All done. Your drafts are in the Studio.');
+      };
+
+      const take = list => {
+        const files = [...list].filter(isAudio);
+        if (!files.length) return toast('That doesn’t look like an audio file');
+        files.length === 1 ? single(files[0]) : batch(files);
+      };
+      form.audio.addEventListener('change', () => take(form.audio.files));
+      ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); if (!form.audio.disabled) drop.classList.add('over'); }));
       ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, () => drop.classList.remove('over')));
-      drop.addEventListener('drop', e => { e.preventDefault(); setAudio(e.dataTransfer.files[0]); });
+      drop.addEventListener('drop', e => { e.preventDefault(); if (!form.audio.disabled) take(e.dataTransfer.files); });
+
       form.cover.addEventListener('change', () => {
         coverFile = form.cover.files[0] || null;
-        if (coverFile) $('#cover-preview', root).innerHTML = `<img src="${URL.createObjectURL(coverFile)}" alt="Cover preview">`;
+        if (coverFile) { $('#cover-preview', root).innerHTML = `<img src="${URL.createObjectURL(coverFile)}" alt="Cover preview">`; if (form.reuseCover) form.reuseCover.checked = false; }
       });
+      form.reuseCover?.addEventListener('change', () => {
+        if (form.reuseCover.checked) { coverFile = null; $('#cover-preview', root).innerHTML = `<img src="${esc(defaults.lastCover.url)}" alt="">`; }
+        else if (!coverFile) $('#cover-preview', root).innerHTML = `${icon('camera')}<span>Add cover art</span><small class="dim">Optional. Square works best.</small>`;
+      });
+
       form.addEventListener('submit', async e => {
         e.preventDefault();
         formError(form, '');
-        if (!audio) return formError(form, 'Choose an audio file first');
-        const btn = $('#publish', root), prog = $('.progress', root), barEl = $('.progress-bar i', root), label = $('#progress-label', root);
-        btn.disabled = true;
-        prog.hidden = false;
+        if (!draft) return formError(form, 'Choose an audio file first');
+        if (!form.genre.value) return formError(form, 'Pick a genre');
+        publish.disabled = true;
         try {
-          const { mix } = await api('/api/mixes', { method: 'POST', body: { title: form.title.value, genre: form.genre.value, description: form.description.value, tracklist: form.tracklist.value, duration } });
-          if (coverFile) { label.textContent = 'Uploading cover…'; await uploadFile(`/api/mixes/${mix.id}/cover`, coverFile); }
-          await uploadFile(`/api/mixes/${mix.id}/audio`, audio, p => { barEl.style.width = (p * 100).toFixed(1) + '%'; label.textContent = `Uploading mix… ${Math.round(p * 100)}%`; });
-          toast('Your mix is live 🎉');
-          window.cueup.go(`/mix/${mix.id}`);
+          await api(`/api/mixes/${draft.id}`, { method: 'PATCH', body: { title: form.title.value, genre: form.genre.value, description: form.description.value, tracklist: form.tracklist.value, eventId: form.eventId?.value || null } });
+          if (coverFile) await uploadFile(`/api/mixes/${draft.id}/cover`, coverFile);
+          else if (form.reuseCover?.checked) await api(`/api/mixes/${draft.id}/cover-from/${defaults.lastCover.mixId}`, { method: 'POST' });
+          const r = await api(`/api/mixes/${draft.id}/publish`, { method: 'POST' });
+          if (!r.waiting) return finish();
+          publishing = true;
+          publish.textContent = 'Publishing when the upload finishes…';
+          toast('Saved. It goes live as soon as the upload finishes. Keep this tab open.');
         } catch (err) {
           formError(form, err.message);
-          btn.disabled = false;
-          prog.hidden = true;
+          publish.disabled = false;
         }
       });
     },
@@ -1084,23 +1444,35 @@ export async function viewEditMix({ id }) {
   const r = await api(`/api/mixes/${encodeURIComponent(id)}`).catch(() => null);
   if (!r || r.mix.dj?.id !== session.me.id) return viewNotFound('You can only edit your own mixes.');
   const m = r.mix;
+  const { events: nights } = await api('/api/studio/nights');
+  const draft = m.status !== 'live';
+  const hasAudio = !!m.audioUrl && !r.upload;
+  const pct = r.upload ? Math.floor((r.upload.received / r.upload.total) * 100) : 0;
+  const draftBox = !draft ? ''
+    : hasAudio ? `<div class="todo"><div><strong>Ready to publish</strong><p class="dim small">The audio is in. Publish when you’re happy with the details.</p></div><button class="btn primary sm" type="button" id="publish-now">Publish</button></div>`
+    : r.upload ? `<div class="todo"><div><strong>Upload paused at ${pct}%</strong><p class="dim small">Choose <b>${esc(r.upload.name || 'the same file')}</b> again and it carries on from where it stopped.${r.publishWanted ? ' It goes live when it finishes.' : ''}</p></div><label class="btn sm">Resume upload<input type="file" name="audio" accept="audio/*" hidden></label></div>`
+    : `<div class="todo"><div><strong>No audio yet</strong><p class="dim small">Upload the file to finish this draft.</p></div><label class="btn sm">Upload audio<input type="file" name="audio" accept="audio/*" hidden></label></div>`;
   return {
     title: `Edit ${m.title} · Cueup`,
-    html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>Edit mix</h1></header>
+    html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>${draft ? 'Finish your draft' : 'Edit mix'}</h1></header>
       <form id="edit" class="upload-grid">
         <div class="cover-pick"><label class="cover-drop"><input type="file" name="cover" accept="image/jpeg,image/png,image/webp" hidden><span id="cover-preview">${cover(m)}</span></label><small class="dim">Click to replace cover art</small></div>
         <div class="form">
-          ${m.status !== 'live' ? `<div class="todo"><div><strong>This mix is a draft</strong><p class="dim small">The audio didn’t finish uploading.</p></div><label class="btn sm">Upload audio<input type="file" name="audio" accept="audio/*" hidden></label></div>` : ''}
+          ${draftBox}
+          <div class="progress" hidden><div class="progress-bar"><i></i></div><span class="dim small" id="progress-label"></span></div>
           <label class="field"><span>Title</span><input name="title" value="${esc(m.title)}" maxlength="90" required></label>
           <label class="field"><span>Genre</span><select name="genre">${GENRES.map(g => `<option value="${g.id}" ${m.genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+          ${recordedAtField(nights, m.recordedAt?.id || '')}
+          ${tracklistField(tracklistText(m.tracks))}
           <label class="field"><span>Description</span><textarea name="description" rows="3" maxlength="1500">${esc(m.description || '')}</textarea></label>
-          <label class="field"><span>Tracklist</span><textarea name="tracklist" rows="9" class="mono">${esc(tracklistText(m.tracks))}</textarea></label>
           <p class="form-error" hidden></p>
-          <div class="cta-row"><button class="btn primary" type="submit">Save</button><a class="btn" href="/mix/${m.id}">View</a><button class="btn danger" type="button" id="delete">${icon('trash')}Delete</button></div>
+          <div class="cta-row"><button class="btn primary" type="submit">Save</button>${draft ? '' : `<a class="btn" href="/mix/${m.id}">View</a>`}<button class="btn danger" type="button" id="delete">${icon('trash')}Delete</button></div>
         </div>
       </form>`,
     after(root) {
       const form = $('#edit', root);
+      bindTracklist(form, () => m.duration);
+      const save = () => api(`/api/mixes/${m.id}`, { method: 'PATCH', body: { title: form.title.value, genre: form.genre.value, description: form.description.value, tracklist: form.tracklist.value, ...(form.eventId && { eventId: form.eventId.value || null }) } });
       form.cover.addEventListener('change', async () => {
         const f = form.cover.files[0];
         if (!f) return;
@@ -1110,16 +1482,29 @@ export async function viewEditMix({ id }) {
       form.audio?.addEventListener('change', async () => {
         const f = form.audio.files[0];
         if (!f) return;
-        toast('Uploading audio…');
-        try { await uploadFile(`/api/mixes/${m.id}/audio`, f); toast('Your mix is live'); window.cueup.go(`/mix/${m.id}`); } catch (err) { toast(err.message); }
+        if (r.upload && (f.size !== r.upload.total || (r.upload.name && f.name !== r.upload.name)) && !confirm('That isn’t the same file as before, so the upload will start again from the beginning. Carry on?')) return;
+        const prog = $('.progress', root), bar = $('.progress-bar i', root), label = $('#progress-label', root);
+        prog.hidden = false;
+        try {
+          computePeaks(f).then(peaks => peaks && api(`/api/mixes/${m.id}`, { method: 'PATCH', body: { peaks } }).catch(() => {}));
+          const res = await uploadResumable(m.id, f, p => { bar.style.width = (p * 100).toFixed(1) + '%'; label.textContent = `Uploading… ${Math.round(p * 100)}%`; },
+            { onWaiting: w => w && (label.textContent = 'Connection lost. Waiting to carry on…') });
+          if (res.mix?.status === 'live') { toast('Your mix is live'); window.cueup.go(`/mix/${m.id}?card=1`); }
+          else { toast('Audio uploaded'); window.cueup.go(`/studio/edit/${m.id}`, { replace: true }); }
+        } catch (err) { label.textContent = err.message; }
+      });
+      $('#publish-now', root)?.addEventListener('click', async () => {
+        formError(form, '');
+        try { await save(); await api(`/api/mixes/${m.id}/publish`, { method: 'POST' }); toast('Your mix is live 🎉'); window.cueup.go(`/mix/${m.id}?card=1`); }
+        catch (err) { formError(form, err.message); }
       });
       form.addEventListener('submit', async e => {
         e.preventDefault();
         formError(form, '');
         try {
-          await api(`/api/mixes/${m.id}`, { method: 'PATCH', body: { title: form.title.value, genre: form.genre.value, description: form.description.value, tracklist: form.tracklist.value } });
+          await save();
           toast('Saved');
-          window.cueup.go(`/mix/${m.id}`);
+          window.cueup.go(draft ? '/studio' : `/mix/${m.id}`);
         } catch (err) { formError(form, err.message); }
       });
       $('#delete', root).addEventListener('click', async () => {
@@ -1219,7 +1604,7 @@ export const viewTerms = () => infoPage('Terms of Service', updated, `
 
 export const viewPrivacy = () => infoPage('Privacy Policy', updated, `
   <h2>What we collect</h2><p>Account details (name, email, city), what you play, heart, follow, comment on and RSVP to, and technical data needed to run the service.</p>
-  <h2>How we use it</h2><p>To run Cueup, personalise what you see (such as Picked for you and events near you), show your activity to friends where the product says so, and keep the service safe.</p>
+  <h2>How we use it</h2><p>To run Cueup, personalise what you see (such as new mixes from DJs you follow and events near you), show your activity to friends where the product says so, and keep the service safe.</p>
   <h2>What others can see</h2><p>Your profile, what you’re listening to, your hearts and the events you’re going to are visible to other users.</p>
   <h2>Location</h2><p>We use the city you choose. If you tap “Use my location”, your device’s location is used once to pick the nearest city and isn’t stored.</p>
   <h2>Your rights</h2><p>You can access, correct or delete your data. Contact <a class="link" href="mailto:${CONTACT}">${CONTACT}</a>.</p>
@@ -1231,12 +1616,41 @@ export const viewCookies = () => infoPage('Cookie Policy', updated, `
   <h2>Third parties</h2><p>Maps load tiles from OpenStreetMap, and fonts come from Google Fonts. These services may receive your IP address when they load.</p>
   <h2>No advertising cookies</h2><p>Cueup doesn’t use advertising or cross-site tracking cookies.</p>`);
 
-export const viewCopyright = () => infoPage('Copyright & Takedowns', updated, `
+export const viewCopyright = () => ({
+  ...infoPage('Copyright & Takedowns', updated, `
   <p class="lead">DJ mixes contain other artists’ recordings. We respect creators’ rights and act quickly on valid notices.</p>
-  <h2>Report infringement</h2><p>If you own rights in content on Cueup and want it removed, email <a class="link" href="mailto:copyright@cueup.example">copyright@cueup.example</a> with:</p>
-  <ul class="info-list"><li>the link to the mix, live stream or event</li><li>what you own and how it’s being used</li><li>your contact details</li><li>a statement that you believe in good faith the use isn’t authorised, and that your notice is accurate</li></ul>
-  <h2>Counter-notices</h2><p>If your content was removed by mistake, reply to the removal email with your explanation.</p>
-  <h2>Repeat infringers</h2><p>Accounts that repeatedly infringe will be closed.</p>`);
+  <h2>Send a takedown notice</h2>
+  <p>If you own the rights (or act for someone who does) to music in a mix on Cueup and didn’t allow it, fill this in. You don’t need an account. We review notices by hand and email you when it’s done.</p>
+  <form id="takedown" class="form form-card">
+    <label class="field"><span>Link to the mix on Cueup</span><input name="url" required placeholder="${esc(location.origin)}/mix/…"></label>
+    <label class="field"><span>What do you own, and how is it being used?</span><textarea name="work" rows="4" required maxlength="1000" placeholder="e.g. “Midnight Run” by Ayo Grey (Velvet Records), played from 34:10 to 39:50"></textarea></label>
+    <div class="two">
+      <label class="field"><span>Your full name</span><input name="name" autocomplete="name" required maxlength="100"></label>
+      <label class="field"><span>Company or label <span class="dim">(optional)</span></span><input name="organisation" autocomplete="organization" maxlength="120"></label>
+    </div>
+    <label class="field"><span>Your email</span><input name="email" type="email" autocomplete="email" required></label>
+    <label class="check"><input type="checkbox" name="goodFaith" required><span>I believe in good faith that this use isn’t authorised by the rights owner, their agent or the law.</span></label>
+    <label class="check"><input type="checkbox" name="accurate" required><span>This notice is accurate, and I own or am authorised to act for the owner of the rights involved.</span></label>
+    <label class="field"><span>Signature <span class="dim">(type your full name)</span></span><input name="signature" required maxlength="100"></label>
+    <p class="form-error" hidden></p>
+    <button class="btn primary" type="submit">Send notice</button>
+  </form>
+  <h2>Counter-notices</h2><p>If your mix was removed by mistake, reply to the removal email with your explanation and we’ll look again.</p>
+  <h2>Repeat infringers</h2><p>Each mix removed after a valid notice is a strike against the DJ’s account. Accounts with three strikes are closed.</p>
+  <h2>Official recordings</h2><p>Mixes marked “Official recording” were posted by the host or lineup of that night. That shows the DJ played the set; it doesn’t mean the music in it is licensed.</p>`),
+  after(root) {
+    const form = $('#takedown', root);
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      formError(form, '');
+      const f = new FormData(form);
+      try {
+        await api('/api/copyright', { method: 'POST', body: { url: f.get('url'), work: f.get('work'), name: f.get('name'), organisation: f.get('organisation'), email: f.get('email'), signature: f.get('signature'), goodFaith: form.goodFaith.checked, accurate: form.accurate.checked } });
+        form.outerHTML = `<div class="notice">${icon('shield')}<div><strong>Notice received</strong><p class="dim small">We’ve emailed a copy to ${esc(f.get('email'))} and will review it shortly.</p></div></div>`;
+      } catch (err) { formError(form, err.message); }
+    });
+  },
+});
 
 export function viewNotFound(text = 'That page doesn’t exist.') {
   return { title: 'Not found · Cueup', html: emptyState('Nothing here', esc(text), '<a class="btn primary" href="/">Go home</a>') };

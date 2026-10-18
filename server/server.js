@@ -6,16 +6,25 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { GENRES, GENRE_INDEX, CITY_INDEX, distanceKm, venueCoords, rng, pick } from '../public/js/shared.js';
-import { seed } from './seed.js';
+import { seed, addPastNights } from './seed.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
-const DATA = path.join(ROOT, 'data');
+const DATA = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const DB_FILE = path.join(DATA, 'db.json');
 const AUDIO_DIR = path.join(DATA, 'media', 'audio');
 const COVER_DIR = path.join(DATA, 'media', 'covers');
 const PORT = Number(process.env.PORT) || 3000;
+// DEMO=0 runs Cueup for real people: no fictional world, no demo sign-in buttons.
 const DEMO = process.env.DEMO !== '0';
+// The public address, used in emailed links. Set it to your https:// address when hosting.
+const BASE_URL = (process.env.BASE_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
+const SECURE = BASE_URL.startsWith('https://');
+// Behind a host's proxy (Render, Fly, Caddy…), trust its X-Forwarded-For for rate limits.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+// Comma-separated codes. When set, sign-up needs one of them (a private beta).
+const INVITE_CODES = new Set((process.env.INVITE_CODES || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
 const DAY = 86400000;
 const MAX_AUDIO = 600 * 1024 * 1024;
 const MAX_COVER = 8 * 1024 * 1024;
@@ -27,14 +36,18 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(COVER_DIR, { recursive: true });
-let db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : seed();
+const emptyWorld = () => ({ version: 4, createdAt: Date.now(), users: [], mixes: [], likes: [], follows: [], comments: [], plays: [], events: [], rsvps: [], tokens: [], reports: [], presence: {}, sessions: {} });
+let db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : DEMO ? seed() : emptyWorld();
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10);
 
 // Upgrades. If nobody has signed up yet, just rebuild the demo world from the latest seed.
-const SEED_VERSION = 3;
-if ((db.version || 1) < SEED_VERSION && db.users.every(u => u.demo)) db = seed();
+const SEED_VERSION = 4;
+if (DEMO && db.users.length && (db.version || 1) < SEED_VERSION && db.users.every(u => u.demo)) db = seed();
+db.tokens ||= [];
+db.reports ||= [];
+for (const u of db.users) if (u.demo) u.emailVerified = true;
 // v1 stored "gigs" on DJ profiles; v2 has first-class events with RSVPs.
 if ((db.version || 1) < 2) {
   db.events = []; db.rsvps = [];
@@ -55,8 +68,13 @@ if ((db.version || 1) < 3) {
   for (const u of db.users) { u.genres = [...new Set(u.genres.map(fix))]; if (u.dj) u.dj.genres = [...new Set(u.dj.genres.map(fix))]; }
   db.version = 3;
 }
-// Keep demo events in the future so the Events page never goes empty.
-for (const e of db.events) while (e.demo && e.date < todayStr()) e.date = addDays(e.date, 28);
+// v4 added official event recordings. Give an existing demo world some past nights with their recordings.
+if ((db.version || 1) < 4) {
+  if (db.users.some(u => u.demoLogin)) addPastNights(db, Date.now());
+  db.version = 4;
+}
+// Keep upcoming demo events in the future so the Events page never goes empty. Past nights stay put.
+for (const e of db.events) while (e.demo && !e.past && e.date < todayStr()) e.date = addDays(e.date, 28);
 
 let saveTimer;
 function flush() {
@@ -65,6 +83,20 @@ function flush() {
   fs.renameSync(DB_FILE + '.tmp', DB_FILE);
 }
 const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); };
+
+// A copy of the database once a day, keeping two weeks. Audio and covers aren't copied; back up data/media yourself.
+const BACKUP_DIR = path.join(DATA, 'backups');
+function backup() {
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const file = path.join(BACKUP_DIR, `db-${new Date().toISOString().slice(0, 10)}.json`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify(db));
+    const old = fs.readdirSync(BACKUP_DIR).filter(f => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().slice(0, -14);
+    for (const f of old) fs.rmSync(path.join(BACKUP_DIR, f), { force: true });
+  } catch (e) { console.error('Backup failed:', e.message); }
+}
+setTimeout(backup, 5000).unref();
+setInterval(backup, 6 * 3600e3).unref();
 flush();
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { flush(); process.exit(0); });
 
@@ -75,7 +107,7 @@ const now = () => Date.now();
 const userById = id => db.users.find(u => u.id === id);
 const userByHandle = h => db.users.find(u => u.handle === h);
 const mixById = id => db.mixes.find(m => m.id === id);
-const isLive = m => m.status === 'live';
+const isLive = m => m.status === 'live' && !userById(m.djId)?.disabledAt;
 const liveMixes = () => db.mixes.filter(isLive);
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -144,8 +176,23 @@ function pubMix(m, c, { full = false } = {}) {
     tracks: m.tracks, description: full ? m.description : undefined,
     audioUrl: m.audio ? `/media/audio/${m.audio}` : null, coverUrl: m.cover ? `/media/covers/${m.cover}` : null,
     plays: m.plays, likes: (m.baseLikes || 0) + (c.likes[m.id] || 0), comments: c.comments[m.id] || 0,
-    createdAt: m.createdAt, dj: dj ? miniUser(dj) : null,
+    createdAt: m.createdAt, dj: dj ? miniUser(dj) : null, recordedAt: recordedAt(m), peaks: m.peaks || null,
   };
+}
+
+// The event a mix is the official recording of, if any.
+function recordedAt(m) {
+  const e = m.eventId && db.events.find(x => x.id === m.eventId);
+  return e ? { id: e.id, title: e.title, venue: e.venue, city: e.city, date: e.date } : null;
+}
+
+// Only an event's host or a DJ on its lineup can post its official recording, and only once it has happened.
+function recordingEvent(me, eventId) {
+  if (!eventId) return null;
+  const e = db.events.find(x => x.id === eventId) || fail(400, 'That event no longer exists');
+  if (e.hostId !== me.id && !e.lineup.includes(me.id)) fail(403, 'You can only post recordings of events you hosted or played');
+  if (e.date > todayStr()) fail(400, 'You can post the recording once the event has happened');
+  return e.id;
 }
 
 function followerCount(u, c) { return (u.dj?.baseFollowers || 0) + (c.followers[u.id] || 0); }
@@ -160,8 +207,9 @@ function pubDj(u, c, me) {
 function meFull(u) {
   return {
     ...miniUser(u), email: u.email, genres: u.genres, onboarded: !!u.onboarded,
-    dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable } : null,
+    dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, lastGenre: u.dj.lastGenre || null } : null,
     following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId), privateGoing: !!u.privateGoing, demo: !!u.demo,
+    emailVerified: !!u.emailVerified || !!u.demo, isAdmin: isAdmin(u),
   };
 }
 
@@ -183,7 +231,7 @@ function presenceOf(u) {
 
 function djsNear(cityId, c, me, limit = 12) {
   const here = CITY_INDEX[cityId];
-  return db.users.filter(u => u.dj && u.id !== me?.id)
+  return db.users.filter(u => u.dj && !u.disabledAt && u.id !== me?.id)
     .map(u => ({ ...pubDj(u, c, me), km: Math.round(distanceKm(here, CITY_INDEX[u.city])) }))
     .sort((a, b) => a.km - b.km || b.followers - a.followers)
     .slice(0, limit);
@@ -288,6 +336,7 @@ function homeFor(me) {
   const live = liveMixes();
 
   const x = eventCtx(me);
+  const wentTo = new Set(db.rsvps.filter(r => r.userId === me.id).map(r => r.eventId).filter(id => db.events.find(e => e.id === id)?.date <= todayStr()));
   const [from, to] = dateRange('month');
   const soon = db.events.filter(e => e.date >= from && e.date <= to).map(e => pubEvent(e, x));
   const near = soon.filter(e => e.km < 150).sort(byDateTime);
@@ -296,8 +345,8 @@ function homeFor(me) {
     city: me.city,
     picked: live.map(m => ({ m, s: score(m) })).sort((a, b) => b.s - a.s).slice(0, 12).map(v => pubMix(v.m, c)),
     following: live.filter(m => following.has(m.djId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12).map(m => pubMix(m, c)),
+    nights: live.filter(m => m.eventId && wentTo.has(m.eventId)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12).map(m => pubMix(m, c)),
     events: (near.length ? near : soon.sort((a, b) => a.km - b.km)).slice(0, 3),
-    plans: db.rsvps.filter(r => r.userId === me.id).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 3).map(e => pubEvent(e, x)),
   };
 }
 
@@ -342,17 +391,92 @@ function parseCookies(req) {
   }
   return out;
 }
+// Session and email tokens are stored hashed, so a leaked database can't be used to sign in.
+const hashToken = t => crypto.createHash('sha256').update(String(t)).digest('base64url');
+const SESSION_DAYS = 30;
 function sessionUser(req) {
   const tok = parseCookies(req).cu_session;
-  const s = tok && db.sessions[tok];
-  return s ? userById(s.userId) : null;
+  const s = tok && db.sessions[hashToken(tok)];
+  if (!s || now() - s.at > SESSION_DAYS * DAY) return null;
+  const u = userById(s.userId);
+  return u && !u.disabledAt ? u : null;
 }
 function startSession(res, u) {
   const tok = crypto.randomBytes(32).toString('base64url');
-  db.sessions[tok] = { userId: u.id, at: now() };
+  db.sessions[hashToken(tok)] = { userId: u.id, at: now() };
   save();
-  res.setHeader('Set-Cookie', `cu_session=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`);
+  res.setHeader('Set-Cookie', `cu_session=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * SESSION_DAYS}${SECURE ? '; Secure' : ''}`);
 }
+function endSessionsFor(u) {
+  for (const [k, s] of Object.entries(db.sessions)) if (s.userId === u.id) delete db.sessions[k];
+}
+// Drop expired and old-format sessions.
+for (const [k, s] of Object.entries(db.sessions)) if (!s?.at || now() - s.at > SESSION_DAYS * DAY || k.length !== 43) delete db.sessions[k];
+
+/* ---------- rate limits ---------- */
+
+const hits = new Map();
+function limit(key, max, windowMs, msg = 'Too many tries. Wait a few minutes and try again.') {
+  const t = now();
+  const list = (hits.get(key) || []).filter(x => t - x < windowMs);
+  if (list.length >= max) fail(429, msg);
+  list.push(t);
+  hits.set(key, list);
+}
+setInterval(() => { const t = now(); for (const [k, v] of hits) if (!v.some(x => t - x < 3600e3)) hits.delete(k); }, 600e3).unref();
+const clientIp = req => (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
+const HOUR = 3600e3;
+
+/* ---------- email ---------- */
+
+// Brevo's free plan (300 emails a day, sender verified by email) or Resend. Without either, emails print to the terminal.
+async function sendMail(to, subject, text) {
+  const from = process.env.MAIL_FROM || 'Cueup <no-reply@example.com>';
+  const [, fromName = 'Cueup', fromEmail = from] = /^(.*?)\s*<(.+)>$/.exec(from) || [];
+  try {
+    let res;
+    if (process.env.BREVO_API_KEY) {
+      res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST', headers: { 'api-key': process.env.BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ sender: { name: fromName.replace(/"/g, ''), email: fromEmail }, to: [{ email: to }], subject, textContent: text }),
+      });
+    } else if (process.env.RESEND_API_KEY) {
+      res = await fetch('https://api.resend.com/emails', {
+        method: 'POST', headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ from, to, subject, text }),
+      });
+    } else {
+      console.log(`\n--- Email to ${to} ---\nSubject: ${subject}\n\n${text}\n--- end ---\n`);
+      return;
+    }
+    if (!res.ok) console.error('Email failed', res.status, await res.text().catch(() => ''));
+  } catch (err) { console.error('Email failed', err.message); }
+}
+const emailAdmins = (subject, text) => { for (const a of ADMIN_EMAILS) sendMail(a, subject, text); };
+
+/* ---------- email links: verification and password reset ---------- */
+
+function makeToken(u, kind, ttl) {
+  const raw = crypto.randomBytes(32).toString('base64url');
+  db.tokens = db.tokens.filter(t => !(t.userId === u.id && t.kind === kind) && t.expires > now());
+  db.tokens.push({ hash: hashToken(raw), userId: u.id, kind, expires: now() + ttl });
+  save();
+  return raw;
+}
+function useToken(raw, kind) {
+  const h = hashToken(raw || '');
+  const t = db.tokens.find(x => x.hash === h && x.kind === kind);
+  if (!t || t.expires < now()) fail(400, kind === 'verify' ? 'This link has expired. You can send a new one from the banner at the top of Cueup.' : 'This link has expired. Ask for a new one.');
+  db.tokens = db.tokens.filter(x => x !== t);
+  return userById(t.userId) || fail(400, 'That account no longer exists');
+}
+function sendVerify(u) {
+  const raw = makeToken(u, 'verify', 3 * DAY);
+  return sendMail(u.email, 'Confirm your email for Cueup', `Hi ${u.name},\n\nConfirm your email to start posting on Cueup:\n${BASE_URL}/verify?token=${raw}\n\nThe link works for 3 days. If you didn't sign up, ignore this email.`);
+}
+const requireVerified = me => (requireUser(me).emailVerified || me.demo ? me : fail(403, 'Confirm your email first. Check your inbox for the link.'));
+const isAdmin = u => !!u && !!u.emailVerified && ADMIN_EMAILS.has(u.email);
+const requireAdmin = me => (isAdmin(requireUser(me)) ? me : fail(403, 'Admins only'));
 
 const requireUser = me => me || fail(401, 'Sign in to do that');
 const requireDj = me => (requireUser(me).dj ? me : fail(403, 'Only DJ accounts can do that'));
@@ -368,10 +492,13 @@ function removeFile(dir, name) { if (name) fs.rm(path.join(dir, name), { force: 
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
 
-route('GET', '/api/me', ({ me }) => ({ user: me ? meFull(me) : null, demo: DEMO }));
+route('GET', '/api/me', ({ me }) => ({ user: me ? meFull(me) : null, demo: DEMO, inviteOnly: INVITE_CODES.size > 0 }));
+route('GET', '/api/health', () => ({ ok: true }));
 
 route('POST', '/api/signup', async ({ req, res }) => {
+  limit(`signup:${clientIp(req)}`, 10, HOUR);
   const b = await readJson(req);
+  if (INVITE_CODES.size && !INVITE_CODES.has(String(b.invite || '').trim().toUpperCase())) fail(403, 'Cueup is invite-only for now. Check your invite code.');
   const name = str(b.name, 40, 1);
   const email = str(b.email, 120, 3).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email');
@@ -379,18 +506,23 @@ route('POST', '/api/signup', async ({ req, res }) => {
   if (db.users.some(u => u.email === email)) fail(409, 'An account with that email already exists');
   const u = {
     id: newId(), handle: uniqueHandle(name), name, email, ...hashPassword(b.password), city: validCity(b.city),
-    genres: [], onboarded: false, createdAt: now(),
+    genres: [], onboarded: false, createdAt: now(), emailVerified: false,
     dj: b.isDj ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } } : null,
   };
   db.users.push(u);
   startSession(res, u);
+  sendVerify(u);
   return { user: meFull(u) };
 });
 
 route('POST', '/api/login', async ({ req, res }) => {
   const b = await readJson(req);
-  const u = db.users.find(x => x.email === String(b.email || '').trim().toLowerCase());
+  const email = String(b.email || '').trim().toLowerCase();
+  limit(`login-ip:${clientIp(req)}`, 30, 15 * 60e3);
+  limit(`login:${email}`, 10, 15 * 60e3, 'Too many tries for this account. Wait 15 minutes or reset your password.');
+  const u = db.users.find(x => x.email === email);
   if (!u || u.demo || !checkPassword(u, String(b.password || ''))) fail(401, 'Email or password is incorrect');
+  if (u.disabledAt) fail(403, 'This account has been suspended. Contact us if you think that’s a mistake.');
   startSession(res, u);
   return { user: meFull(u) };
 });
@@ -405,9 +537,184 @@ route('POST', '/api/demo-login', async ({ req, res }) => {
 
 route('POST', '/api/logout', ({ req, res }) => {
   const tok = parseCookies(req).cu_session;
-  if (tok) { delete db.sessions[tok]; save(); }
-  res.setHeader('Set-Cookie', 'cu_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  if (tok) { delete db.sessions[hashToken(tok)]; save(); }
+  res.setHeader('Set-Cookie', `cu_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`);
   return { ok: true };
+});
+
+/* ---------- email confirmation and passwords ---------- */
+
+route('POST', '/api/verify', async ({ req, res }) => {
+  const b = await readJson(req);
+  const u = useToken(b.token, 'verify');
+  if (u.disabledAt) fail(403, 'This account has been suspended');
+  u.emailVerified = true;
+  startSession(res, u);
+  return { user: meFull(u) };
+});
+
+route('POST', '/api/verify/resend', async ({ me }) => {
+  requireUser(me);
+  if (me.emailVerified) return { ok: true };
+  limit(`verify:${me.id}`, 3, HOUR, 'We’ve sent a few already. Check your spam folder, or try again in an hour.');
+  await sendVerify(me);
+  return { ok: true };
+});
+
+// Always answers the same way, so it can't be used to find out who has an account.
+route('POST', '/api/password/forgot', async ({ req }) => {
+  const b = await readJson(req);
+  const email = String(b.email || '').trim().toLowerCase();
+  limit(`forgot-ip:${clientIp(req)}`, 10, HOUR);
+  limit(`forgot:${email}`, 3, HOUR, 'We’ve sent a few already. Check your spam folder.');
+  const u = db.users.find(x => x.email === email);
+  if (u && !u.demo && !u.disabledAt) {
+    const raw = makeToken(u, 'reset', HOUR);
+    sendMail(u.email, 'Reset your Cueup password', `Hi ${u.name},\n\nChoose a new password here:\n${BASE_URL}/reset?token=${raw}\n\nThe link works for an hour. If you didn't ask for this, ignore this email; your password hasn't changed.`);
+  }
+  return { ok: true };
+});
+
+route('POST', '/api/password/reset', async ({ req, res }) => {
+  const b = await readJson(req);
+  if (typeof b.password !== 'string' || b.password.length < 8) fail(400, 'Password must be at least 8 characters');
+  limit(`reset-ip:${clientIp(req)}`, 20, HOUR);
+  const u = useToken(b.token, 'reset');
+  if (u.disabledAt) fail(403, 'This account has been suspended');
+  Object.assign(u, hashPassword(b.password));
+  u.emailVerified = true; // they opened a link sent to that inbox
+  endSessionsFor(u);
+  startSession(res, u);
+  return { user: meFull(u) };
+});
+
+route('POST', '/api/password/change', async ({ req, res, me }) => {
+  requireUser(me);
+  limit(`pwchange:${me.id}`, 10, HOUR);
+  const b = await readJson(req);
+  if (!checkPassword(me, String(b.current || ''))) fail(400, 'Your current password isn’t right');
+  if (typeof b.password !== 'string' || b.password.length < 8) fail(400, 'New password must be at least 8 characters');
+  Object.assign(me, hashPassword(b.password));
+  endSessionsFor(me);
+  startSession(res, me);
+  return { ok: true };
+});
+
+// Deletes the account and everything it posted.
+route('POST', '/api/me/delete', async ({ req, res, me }) => {
+  requireUser(me);
+  if (me.demo) fail(400, 'Demo accounts can’t be deleted');
+  const b = await readJson(req);
+  if (!checkPassword(me, String(b.password || ''))) fail(400, 'That password isn’t right');
+  const mine = new Set(db.mixes.filter(m => m.djId === me.id).map(m => m.id));
+  for (const m of db.mixes.filter(x => mine.has(x.id))) { removeFile(AUDIO_DIR, m.audio); removeFile(COVER_DIR, m.cover); fs.rmSync(partFile(m), { force: true }); }
+  const mineEvents = new Set(db.events.filter(e => e.hostId === me.id).map(e => e.id));
+  db.mixes = db.mixes.filter(m => !mine.has(m.id));
+  db.likes = db.likes.filter(l => l.userId !== me.id && !mine.has(l.mixId));
+  db.comments = db.comments.filter(c => c.userId !== me.id && !mine.has(c.mixId));
+  db.plays = db.plays.filter(p => p.userId !== me.id && !mine.has(p.mixId));
+  db.follows = db.follows.filter(f => f.from !== me.id && f.to !== me.id);
+  db.events = db.events.filter(e => !mineEvents.has(e.id)).map(e => ({ ...e, lineup: e.lineup.filter(id => id !== me.id) }));
+  db.rsvps = db.rsvps.filter(r => r.userId !== me.id && !mineEvents.has(r.eventId));
+  for (const m of db.mixes) if (mineEvents.has(m.eventId)) m.eventId = null;
+  db.tokens = db.tokens.filter(t => t.userId !== me.id);
+  db.reports = db.reports.filter(r => r.reporterId !== me.id);
+  delete db.presence[me.id];
+  endSessionsFor(me);
+  db.users = db.users.filter(u => u !== me);
+  save();
+  res.setHeader('Set-Cookie', `cu_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`);
+  return { ok: true };
+});
+
+/* ---------- reports, takedowns and moderation ---------- */
+
+const REPORT_REASONS = { spam: 'Spam', abuse: 'Harassment or hate', sexual: 'Sexual or violent content', impersonation: 'Pretending to be someone else', copyright: 'Copyright', other: 'Something else' };
+const reportTarget = (kind, id) => (
+  kind === 'mix' ? mixById(id) : kind === 'comment' ? db.comments.find(c => c.id === id) : kind === 'event' ? db.events.find(e => e.id === id) : kind === 'user' ? userById(id) : null
+);
+
+route('POST', '/api/reports', async ({ req, me }) => {
+  requireUser(me);
+  limit(`report:${me.id}`, 20, HOUR);
+  const b = await readJson(req);
+  if (!['mix', 'comment', 'user', 'event'].includes(b.kind)) fail(400, 'Choose what you’re reporting');
+  const target = reportTarget(b.kind, String(b.id || '')) || fail(404, 'That’s no longer on Cueup');
+  if (!REPORT_REASONS[b.reason]) fail(400, 'Choose a reason');
+  if (db.reports.some(r => r.status === 'open' && r.reporterId === me.id && r.kind === b.kind && r.targetId === target.id)) return { ok: true };
+  db.reports.push({ id: newId(), kind: b.kind, targetId: target.id, reason: b.reason, details: str(b.details || '', 1000), reporterId: me.id, at: now(), status: 'open' });
+  save();
+  emailAdmins('New report on Cueup', `${me.name} reported a ${b.kind} for: ${REPORT_REASONS[b.reason]}.\n\nReview it: ${BASE_URL}/admin`);
+  return { ok: true };
+});
+
+// The copyright takedown form. Open to anyone, since rights holders usually don't have accounts.
+route('POST', '/api/copyright', async ({ req, me }) => {
+  limit(`copyright:${clientIp(req)}`, 5, HOUR);
+  const b = await readJson(req);
+  const claimant = {
+    name: str(b.name, 100, 2), email: str(b.email, 160, 5).toLowerCase(), organisation: str(b.organisation || '', 120),
+    work: str(b.work, 1000, 5), signature: str(b.signature, 100, 2),
+  };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claimant.email)) fail(400, 'Enter a valid email');
+  if (b.goodFaith !== true || b.accurate !== true) fail(400, 'Tick both statements to send the notice');
+  const id = /\/mix\/([^/?#]+)/.exec(String(b.url || ''))?.[1];
+  const m = (id && mixById(decodeURIComponent(id))) || fail(400, 'Paste the link to the mix on Cueup');
+  db.reports.push({ id: newId(), kind: 'mix', targetId: m.id, reason: 'copyright', details: claimant.work, claimant, reporterId: me?.id || null, at: now(), status: 'open' });
+  save();
+  emailAdmins('Copyright notice on Cueup', `${claimant.name} (${claimant.email}) sent a takedown notice for "${m.title}".\n\nReview it: ${BASE_URL}/admin`);
+  sendMail(claimant.email, 'We received your copyright notice', `Hi ${claimant.name},\n\nWe've received your notice about "${m.title}" on Cueup and will review it shortly. We'll email you when it's done.\n\nCueup`);
+  return { ok: true };
+});
+
+function reportSummary(r) {
+  const t = reportTarget(r.kind, r.targetId);
+  const who = id => { const u = userById(id); return u ? { name: u.name, handle: u.handle, email: u.email, disabled: !!u.disabledAt, strikes: u.strikes || 0 } : null; };
+  const target = !t ? null
+    : r.kind === 'mix' ? { title: t.title, url: `/mix/${t.id}`, status: t.status, owner: who(t.djId) }
+    : r.kind === 'comment' ? { text: t.text, url: `/mix/${t.mixId}#comments`, owner: who(t.userId) }
+    : r.kind === 'event' ? { title: t.title, url: `/event/${t.id}`, owner: who(t.hostId) }
+    : { title: t.name, url: `/u/${t.handle}`, owner: who(t.id) };
+  return { ...r, reasonLabel: REPORT_REASONS[r.reason], reporter: r.reporterId ? who(r.reporterId) : null, target };
+}
+
+route('GET', '/api/admin/reports', ({ me }) => {
+  requireAdmin(me);
+  const list = [...db.reports].sort((a, b) => (a.status === 'open') - (b.status === 'open') || b.at - a.at).reverse();
+  return { reports: list.filter(r => r.status === 'open').concat(list.filter(r => r.status !== 'open').slice(0, 50)).map(reportSummary) };
+});
+
+route('POST', '/api/admin/reports/:id', async ({ req, params, me }) => {
+  requireAdmin(me);
+  const r = db.reports.find(x => x.id === params.id) || fail(404, 'Report not found');
+  const { action } = await readJson(req);
+  const t = reportTarget(r.kind, r.targetId);
+  const ownerId = !t ? null : r.kind === 'mix' ? t.djId : r.kind === 'comment' ? t.userId : r.kind === 'event' ? t.hostId : t.id;
+  const owner = ownerId && userById(ownerId);
+  const suspend = (u, why) => {
+    if (!u || u.disabledAt || isAdmin(u)) return;
+    u.disabledAt = now();
+    endSessionsFor(u);
+    sendMail(u.email, 'Your Cueup account has been suspended', `Hi ${u.name},\n\nYour account has been suspended (${why}). If you think this is a mistake, reply to this email.\n\nCueup`);
+  };
+  if (action === 'remove' || action === 'remove-copyright') {
+    if (!t) fail(410, 'It’s already gone');
+    if (r.kind === 'mix') {
+      t.status = 'removed';
+      const copyright = action === 'remove-copyright';
+      if (copyright && owner) owner.strikes = (owner.strikes || 0) + 1;
+      if (owner) sendMail(owner.email, `Your mix "${t.title}" was removed`, `Hi ${owner.name},\n\n"${t.title}" was removed from Cueup ${copyright ? `after a copyright notice. That's strike ${owner.strikes} of 3; accounts with three strikes are closed` : 'for breaking our rules'}.\n\nIf you think this is a mistake, reply to this email with your explanation.\n\nCueup`);
+      if (copyright && r.claimant) sendMail(r.claimant.email, 'Your copyright notice', `Hi ${r.claimant.name},\n\nWe've removed "${t.title}" from Cueup following your notice.\n\nCueup`);
+      if (copyright && owner?.strikes >= 3) suspend(owner, 'three copyright strikes');
+    } else if (r.kind === 'comment') db.comments = db.comments.filter(c => c !== t);
+    else if (r.kind === 'event') { db.events = db.events.filter(e => e !== t); db.rsvps = db.rsvps.filter(x => x.eventId !== t.id); for (const m of db.mixes) if (m.eventId === t.id) m.eventId = null; }
+    else if (r.kind === 'user') suspend(t, 'after a report');
+  } else if (action === 'suspend') suspend(owner, 'after a report');
+  else if (action !== 'dismiss') fail(400, 'Unknown action');
+  // Close every open report about the same thing.
+  for (const x of db.reports) if (x.status === 'open' && x.kind === r.kind && x.targetId === r.targetId) Object.assign(x, { status: action === 'dismiss' ? 'dismissed' : 'actioned', action, resolvedBy: me.id, resolvedAt: now() });
+  save();
+  return { report: reportSummary(r) };
 });
 
 route('PATCH', '/api/me', async ({ req, me }) => {
@@ -441,7 +748,7 @@ route('GET', '/api/home', ({ me }) => homeFor(requireUser(me)));
 
 route('GET', '/api/explore', ({ me }) => {
   const c = counts();
-  const djs = db.users.filter(u => u.dj).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers);
+  const djs = db.users.filter(u => u.dj && !u.disabledAt).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers);
   return {
     trending: trending(c).slice(0, 16), fresh: fresh(c).slice(0, 16), djs,
     genres: GENRES.map(g => ({ id: g.id, count: liveMixes().filter(m => m.genre === g.id).length })),
@@ -458,7 +765,7 @@ route('GET', '/api/genre/:id', ({ params, me }) => {
   return {
     genre: g.id,
     mixes: liveMixes().filter(m => m.genre === g.id).map(m => pubMix(m, c)),
-    djs: db.users.filter(u => u.dj && u.dj.genres.includes(g.id)).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers),
+    djs: db.users.filter(u => u.dj && !u.disabledAt && u.dj.genres.includes(g.id)).map(u => pubDj(u, c, me)).sort((a, b) => b.followers - a.followers),
   };
 });
 
@@ -480,12 +787,14 @@ route('GET', '/api/events/:id', ({ params, me }) => {
     lineup: e.lineup.map(userById).filter(u => u?.dj).map(u => pubDj(u, c, me)),
     goingSample: db.rsvps.filter(r => r.eventId === e.id).map(r => userById(r.userId)).filter(showsGoing).slice(-8).map(miniUser),
     more: db.events.filter(o => o.id !== e.id && o.date >= todayStr() && distanceKm(e, o) < 150).map(o => pubEvent(o, x)).sort(byDateTime).slice(0, 4),
+    recordings: liveMixes().filter(m => m.eventId === e.id).sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c)),
+    past: e.date < todayStr(),
     own: me?.id === e.hostId,
   };
 });
 
 route('POST', '/api/events', async ({ req, me }) => {
-  requireDj(me);
+  requireVerified(requireDj(me));
   const input = eventInput(await readJson(req));
   const id = newId();
   const e = { id, hostId: me.id, lineup: [me.id], ...input, ...venueCoords(input.city, id + input.venue), baseGoing: 0, createdAt: now() };
@@ -507,6 +816,7 @@ route('DELETE', '/api/events/:id', ({ params, me }) => {
   const e = ownEvent(me, params.id);
   db.events = db.events.filter(x => x !== e);
   db.rsvps = db.rsvps.filter(r => r.eventId !== e.id);
+  for (const m of db.mixes) if (m.eventId === e.id) m.eventId = null;
   save();
   return { ok: true };
 });
@@ -526,6 +836,34 @@ route('DELETE', '/api/events/:id/rsvp', ({ params, me }) => {
   return { rsvp: false, going: pubEvent(e, eventCtx(me)).going };
 });
 
+// What the upload page pre-fills: the genre the DJ last published in, and their most recent cover.
+route('GET', '/api/studio/upload-defaults', ({ me }) => {
+  requireDj(me);
+  const withCover = db.mixes.filter(m => m.djId === me.id && m.cover).sort((a, b) => b.createdAt - a.createdAt)[0];
+  return {
+    lastGenre: me.dj.lastGenre || me.dj.genres[0] || me.genres[0] || null,
+    lastCover: withCover ? { mixId: withCover.id, title: withCover.title, url: `/media/covers/${withCover.cover}` } : null,
+  };
+});
+
+// Past events (last year) this DJ hosted or played, for tagging an upload as the official recording.
+route('GET', '/api/studio/nights', ({ me }) => {
+  requireDj(me);
+  const since = addDays(todayStr(), -365);
+  const events = db.events.filter(e => (e.hostId === me.id || e.lineup.includes(me.id)) && e.date <= todayStr() && e.date >= since)
+    .sort((a, b) => b.date.localeCompare(a.date)).map(e => ({ id: e.id, title: e.title, venue: e.venue, city: e.city, date: e.date }));
+  return { events };
+});
+
+// Every upcoming event the signed-in user said they're going to, soonest first.
+route('GET', '/api/plans', ({ me }) => {
+  requireUser(me);
+  const x = eventCtx(me);
+  const events = db.rsvps.filter(r => r.userId === me.id).map(r => db.events.find(e => e.id === r.eventId))
+    .filter(e => e && e.date >= todayStr()).sort(byDateTime).map(e => pubEvent(e, x));
+  return { events };
+});
+
 route('GET', '/api/friends', ({ me }) => {
   requireUser(me);
   const c = counts();
@@ -542,7 +880,7 @@ route('GET', '/api/friends', ({ me }) => {
     hearting: Object.entries(friendLikes).sort((a, b) => b[1].length - a[1].length).slice(0, 14)
       .map(([id]) => mixById(id)).filter(m => m && isLive(m))
       .map(m => ({ ...pubMix(m, c), friends: friendLikes[m.id].slice(0, 3).map(id => miniUser(userById(id))) })),
-    suggestions: db.users.filter(u => !u.dj && u.id !== me.id && !following.has(u.id))
+    suggestions: db.users.filter(u => !u.dj && !u.disabledAt && u.id !== me.id && !following.has(u.id))
       .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
       .sort((a, b) => b.s - a.s).slice(0, 8).map(v => miniUser(v.u)),
   };
@@ -550,28 +888,32 @@ route('GET', '/api/friends', ({ me }) => {
 
 route('GET', '/api/mixes/:id', ({ params, me }) => {
   const m = mixById(params.id);
-  if (!m || (!isLive(m) && m.djId !== me?.id)) fail(404, 'Mix not found');
+  if (!m || (!isLive(m) && m.djId !== me?.id && !isAdmin(me))) fail(404, 'Mix not found');
   const c = counts();
   const dj = userById(m.djId);
   return {
     mix: pubMix(m, c, { full: true }),
+    upload: m.djId === me?.id && m.upload ? { received: partSize(m), total: m.upload.total, name: m.upload.name } : null,
+    publishWanted: m.djId === me?.id ? !!m.publishWanted : undefined,
     dj: dj ? pubDj(dj, c, me) : null,
     liked: !!me && db.likes.some(l => l.userId === me.id && l.mixId === m.id),
-    comments: db.comments.filter(x => x.mixId === m.id).sort((a, b) => b.at - a.at).map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }) })),
+    comments: db.comments.filter(x => x.mixId === m.id && !userById(x.userId)?.disabledAt).sort((a, b) => b.at - a.at).map(x => ({ ...x, user: miniUser(userById(x.userId) || { id: '', handle: '', name: 'Deleted user', city: '' }) })),
     more: liveMixes().filter(x => x.djId === m.djId && x.id !== m.id).sort((a, b) => b.createdAt - a.createdAt).map(x => pubMix(x, c)),
     related: liveMixes().filter(x => x.genre === m.genre && x.djId !== m.djId).sort((a, b) => b.plays - a.plays).slice(0, 12).map(x => pubMix(x, c)),
   };
 });
 
 route('POST', '/api/mixes', async ({ req, me }) => {
-  requireDj(me);
+  requireVerified(requireDj(me));
+  limit(`mix:${me.id}`, 40, HOUR);
   const b = await readJson(req);
   const duration = Number(b.duration);
-  if (!(duration > 0 && duration < 24 * 3600)) fail(400, 'Could not read the audio length');
+  if (!(duration > 0 && duration < 24 * 3600)) fail(400, 'Could not read the audio length. Try an MP3 or M4A.');
   const m = {
     id: newId(), djId: me.id, title: str(b.title, 90, 1), genre: GENRE_INDEX[b.genre] ? b.genre : fail(400, 'Pick a genre'),
     description: str(b.description, 1500), tracks: parseTracklist(b.tracklist).filter(t => t.start < duration),
     duration, bpm: null, status: 'draft', audio: null, cover: null, createdAt: now(), plays: 0,
+    eventId: recordingEvent(me, b.eventId),
   };
   db.mixes.push(m);
   save();
@@ -587,6 +929,92 @@ route('PUT', '/api/mixes/:id/audio', async ({ req, params, me }) => {
   removeFile(AUDIO_DIR, m.audio);
   m.audio = name;
   if (m.status === 'draft') { m.status = 'live'; m.createdAt = now(); }
+  save();
+  return { mix: pubMix(m, counts(), { full: true }) };
+});
+
+// Resumable upload: the browser sends the file in pieces and can pick up from the last byte the server has.
+const CHUNK_MAX = 16 * 1024 * 1024;
+const partFile = m => path.join(AUDIO_DIR, `${m.id}.upload`);
+const partSize = m => { try { return fs.statSync(partFile(m)).size; } catch { return 0; } };
+
+function appendChunk(req, file, limit) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(file, { flags: 'a' });
+    let size = 0, failed = false;
+    const abort = err => { if (failed) return; failed = true; out.destroy(); reject(err); };
+    req.on('data', ch => { size += ch.length; if (size > limit) { abort(new HttpError(413, 'Piece too large')); req.destroy(); } });
+    req.on('error', abort);
+    req.on('aborted', () => abort(new HttpError(400, 'Upload interrupted')));
+    out.on('error', abort);
+    out.on('finish', () => { if (!failed) resolve(size); });
+    req.pipe(out);
+  });
+}
+
+function goLive(m, me) {
+  m.status = 'live';
+  m.createdAt = now();
+  delete m.publishWanted;
+  me.dj.lastGenre = m.genre;
+}
+
+route('GET', '/api/mixes/:id/audio/status', ({ params, me }) => {
+  const m = ownMix(me, params.id);
+  if (m.audio && !m.upload) return { received: 0, total: 0, done: true };
+  return { received: partSize(m), total: m.upload?.total || 0, name: m.upload?.name || null, done: false };
+});
+
+route('PUT', '/api/mixes/:id/audio/chunk', async ({ req, url, params, me }) => {
+  const m = ownMix(me, params.id);
+  const offset = Number(url.searchParams.get('offset'));
+  const total = Number(url.searchParams.get('total'));
+  const type = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
+  const ext = AUDIO_EXT[type] || fail(415, 'Upload an MP3, M4A, WAV, FLAC or OGG file');
+  if (!(total > 0)) fail(400, 'Missing file size');
+  if (total > MAX_AUDIO) fail(413, 'Mixes can be up to 600 MB');
+  if (!Number.isInteger(offset) || offset < 0) fail(400, 'Bad offset');
+  if (offset === 0) {
+    fs.rmSync(partFile(m), { force: true });
+    m.upload = { total, ext, name: str(url.searchParams.get('name') || '', 200) };
+  }
+  const u = m.upload || fail(409, 'Start the upload again');
+  if (u.total !== total || u.ext !== ext) fail(409, 'That’s a different file. Start the upload again.');
+  const have = partSize(m);
+  // Out of step (a piece was lost or repeated): tell the browser where to carry on from.
+  if (offset !== have) { req.resume(); return { received: have, total, done: false }; }
+  await appendChunk(req, partFile(m), Math.min(CHUNK_MAX, total - offset));
+  const received = partSize(m);
+  if (received < total) { save(); return { received, total, done: false }; }
+  if (received > total) { fs.rmSync(partFile(m), { force: true }); delete m.upload; save(); fail(409, 'The upload got mixed up. Start it again.'); }
+  const name = `${m.id}-${crypto.randomBytes(4).toString('hex')}.${u.ext}`;
+  fs.renameSync(partFile(m), path.join(AUDIO_DIR, name));
+  removeFile(AUDIO_DIR, m.audio);
+  m.audio = name;
+  delete m.upload;
+  if (m.publishWanted) goLive(m, me);
+  save();
+  return { received, total, done: true, mix: pubMix(m, counts(), { full: true }) };
+});
+
+// Publish now if the audio is in; otherwise go live the moment the upload finishes.
+route('POST', '/api/mixes/:id/publish', ({ params, me }) => {
+  const m = ownMix(requireVerified(me), params.id);
+  if (m.status === 'removed') fail(403, 'This mix was taken down and can’t be published again');
+  if (m.status === 'live') return { mix: pubMix(m, counts(), { full: true }) };
+  if (m.audio && !m.upload) goLive(m, me); else m.publishWanted = true;
+  save();
+  return { mix: pubMix(m, counts(), { full: true }), waiting: m.status !== 'live' };
+});
+
+// Reuse the cover from another of the DJ's mixes.
+route('POST', '/api/mixes/:id/cover-from/:other', ({ params, me }) => {
+  const m = ownMix(me, params.id), o = ownMix(me, params.other);
+  if (!o.cover) fail(400, 'That mix has no cover');
+  const name = `${m.id}-${crypto.randomBytes(4).toString('hex')}${path.extname(o.cover)}`;
+  fs.copyFileSync(path.join(COVER_DIR, o.cover), path.join(COVER_DIR, name));
+  removeFile(COVER_DIR, m.cover);
+  m.cover = name;
   save();
   return { mix: pubMix(m, counts(), { full: true }) };
 });
@@ -610,6 +1038,8 @@ route('PATCH', '/api/mixes/:id', async ({ req, params, me }) => {
   if ('genre' in b) m.genre = GENRE_INDEX[b.genre] ? b.genre : fail(400, 'Pick a genre');
   if ('description' in b) m.description = str(b.description, 1500);
   if ('tracklist' in b) m.tracks = parseTracklist(b.tracklist).filter(t => t.start < m.duration);
+  if ('eventId' in b) m.eventId = recordingEvent(me, b.eventId);
+  if ('peaks' in b) m.peaks = Array.isArray(b.peaks) && b.peaks.length <= 400 && b.peaks.every(v => Number.isInteger(v) && v >= 0 && v <= 255) ? b.peaks : fail(400, 'Bad waveform');
   save();
   return { mix: pubMix(m, counts(), { full: true }) };
 });
@@ -621,6 +1051,7 @@ route('DELETE', '/api/mixes/:id', ({ params, me }) => {
   db.comments = db.comments.filter(x => x.mixId !== m.id);
   removeFile(AUDIO_DIR, m.audio);
   removeFile(COVER_DIR, m.cover);
+  fs.rmSync(partFile(m), { force: true });
   save();
   return { ok: true };
 });
@@ -642,7 +1073,8 @@ route('DELETE', '/api/mixes/:id/like', ({ params, me }) => {
 });
 
 route('POST', '/api/mixes/:id/comments', async ({ req, params, me }) => {
-  requireUser(me);
+  requireVerified(me);
+  limit(`comment:${me.id}`, 20, 10 * 60e3, 'You’re commenting a lot. Take a breather and try again soon.');
   const m = mixById(params.id);
   if (!m || !isLive(m)) fail(404, 'Mix not found');
   const b = await readJson(req);
@@ -683,7 +1115,8 @@ route('POST', '/api/presence', async ({ req, me }) => {
 });
 
 route('GET', '/api/users/:handle', ({ params, me }) => {
-  const u = userByHandle(params.handle) || fail(404, 'Profile not found');
+  const u = userByHandle(params.handle);
+  if (!u || u.disabledAt) fail(404, 'Profile not found');
   const c = counts();
   const own = me?.id === u.id;
   const seen = new Set();
@@ -735,8 +1168,8 @@ route('GET', '/api/search', ({ url, me }) => {
   for (const m of live) for (const t of m.tracks) if (tracks.length < 30 && (has(t.title) || has(t.artist))) tracks.push({ ...t, mix: pubMix(m, c) });
   return {
     mixes: live.filter(m => has(m.title) || has(userById(m.djId)?.name) || has(GENRE_INDEX[m.genre]?.name)).sort((a, b) => b.plays - a.plays).slice(0, 30).map(m => pubMix(m, c)),
-    djs: db.users.filter(u => u.dj && (has(u.name) || has(CITY_INDEX[u.city]?.name) || u.dj.genres.some(g => has(GENRE_INDEX[g].name)))).map(u => pubDj(u, c, me)),
-    people: db.users.filter(u => !u.dj && u.id !== me?.id && (has(u.name) || has(u.handle))).slice(0, 20).map(miniUser),
+    djs: db.users.filter(u => u.dj && !u.disabledAt && (has(u.name) || has(CITY_INDEX[u.city]?.name) || u.dj.genres.some(g => has(GENRE_INDEX[g].name)))).map(u => pubDj(u, c, me)),
+    people: db.users.filter(u => !u.dj && !u.disabledAt && u.id !== me?.id && (has(u.name) || has(u.handle))).slice(0, 20).map(miniUser),
     tracks,
   };
 });
@@ -757,10 +1190,10 @@ route('GET', '/api/suggestions', ({ me }) => {
   requireUser(me);
   const c = counts();
   const here = CITY_INDEX[me.city];
-  const djs = db.users.filter(u => u.dj && u.id !== me.id)
+  const djs = db.users.filter(u => u.dj && !u.disabledAt && u.id !== me.id)
     .map(u => ({ u, s: u.dj.genres.filter(g => me.genres.includes(g)).length * 2 + (distanceKm(here, CITY_INDEX[u.city]) < 300 ? 3 : 0) + Math.log10(followerCount(u, c)) }))
     .sort((a, b) => b.s - a.s).slice(0, 12).map(x => ({ ...pubDj(x.u, c, me), km: Math.round(distanceKm(here, CITY_INDEX[x.u.city])) }));
-  const people = db.users.filter(u => !u.dj && u.id !== me.id)
+  const people = db.users.filter(u => !u.dj && !u.disabledAt && u.id !== me.id)
     .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
     .sort((a, b) => b.s - a.s).slice(0, 8).map(x => ({ ...miniUser(x.u), following: isFollowing(me, x.u) }));
   return { djs, people };
@@ -853,12 +1286,13 @@ function pushRoom(id, msg, except) {
 }
 
 function demoLives() {
+  if (!DEMO) return [];
   const slot = Math.floor(now() / DEMO_SLOT);
   const r = rng('live:' + slot);
-  const eligible = db.users.filter(u => u.dj && u.demo && !u.demoLogin && liveMixes().some(m => m.djId === u.id));
+  const eligible = db.users.filter(u => u.dj && !u.disabledAt && u.demo && !u.demoLogin && liveMixes().some(m => m.djId === u.id));
   // Always keep one of the demo listener's followed DJs on air so "Following" has someone.
   const regulars = ['lagoon-kid', 'umoya-sound', 'eko-groove', 'nightbus', 'soweto-sessions'].map(userByHandle).filter(Boolean);
-  const chosen = new Set([regulars[slot % regulars.length]]);
+  const chosen = new Set(regulars.length ? [regulars[slot % regulars.length]] : []);
   while (chosen.size < 5 && chosen.size < eligible.length) chosen.add(pick(r, eligible));
   return [...chosen].map(dj => {
     const mix = pick(r, liveMixes().filter(m => m.djId === dj.id));
@@ -936,7 +1370,7 @@ route('GET', '/api/live/stream', ({ req, res, url, me }) => {
 });
 
 route('POST', '/api/live/start', async ({ req, me }) => {
-  requireDj(me);
+  requireVerified(requireDj(me));
   const b = await readJson(req);
   const cid = validCid(b.clientId);
   for (const l of lives.values()) if (l.djId === me.id) endLive(l.id);
@@ -982,7 +1416,7 @@ route('POST', '/api/live/:id/leave', async ({ req }) => {
 });
 
 route('POST', '/api/live/:id/chat', async ({ req, params, me }) => {
-  requireUser(me);
+  requireVerified(me);
   const b = await readJson(req);
   validCid(b.clientId);
   const l = findLive(params.id) || fail(404, 'This live has ended');
@@ -1053,6 +1487,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+  if (SECURE) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   if (!url.pathname.startsWith('/api/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     return serveStatic(req, res, url.pathname);
@@ -1071,4 +1508,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Cueup running at http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Cueup running at ${BASE_URL}${DEMO ? ' (demo mode)' : ''}`));

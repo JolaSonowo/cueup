@@ -245,6 +245,17 @@ export function makeTracklist(id, bpm, minutes) {
 // Energy outline for the waveform strip. Demo mixes follow their arrangement (intro, breakdown, outro);
 // uploads get a seeded texture.
 export function waveform(mix, n = 120) {
+  // Uploaded mixes carry a waveform measured from the real audio; resample it to the bars needed.
+  if (mix.peaks?.length) {
+    const p = mix.peaks, out = [];
+    for (let i = 0; i < n; i++) {
+      const from = Math.floor((i * p.length) / n), to = Math.max(from + 1, Math.floor(((i + 1) * p.length) / n));
+      let peak = 0;
+      for (let j = from; j < to; j++) peak = Math.max(peak, p[j]);
+      out.push(Math.max(0.08, peak / 255));
+    }
+    return out;
+  }
   const r = rng(mix.id + ':wave');
   const out = [];
   let prev = 0.6;

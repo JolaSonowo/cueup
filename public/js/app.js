@@ -22,6 +22,7 @@ const ROUTES = [
   [/^\/live\/([^/]+)$/, a => viewLive({ ...a, id: decodeURIComponent(a.m[1]) })],
   [/^\/studio\/live$/, needUser(viewGoLive)],
   [/^\/events$/, V.viewEvents],
+  [/^\/plans$/, needUser(V.viewPlans)],
   [/^\/event\/([^/]+)$/, a => V.viewEvent({ ...a, id: decodeURIComponent(a.m[1]) })],
   [/^\/friends$/, V.viewFriends],
   [/^\/nearby$/, () => ({ redirect: '/events' })],
@@ -39,6 +40,10 @@ const ROUTES = [
   [/^\/library$/, needUser(V.viewLibrary)],
   [/^\/join$/, guestOnly(V.viewJoin)],
   [/^\/login$/, guestOnly(V.viewLogin)],
+  [/^\/forgot$/, guestOnly(V.viewForgot)],
+  [/^\/reset$/, V.viewReset],
+  [/^\/verify$/, V.viewVerify],
+  [/^\/admin$/, needUser(V.viewAdmin)],
   [/^\/welcome$/, needUser(V.viewWelcome)],
   [/^\/settings$/, needUser(V.viewSettings)],
   [/^\/studio$/, needUser(V.viewStudio)],
@@ -110,6 +115,7 @@ export function renderChrome() {
   if ((me?.id || null) !== chromeUser) { if (chromeUser !== undefined) { reconnectLive(); refreshLiveDot(); } chromeUser = me?.id || null; }
   document.body.classList.toggle('signed-in', !!me);
   $('#nav-library').hidden = !me;
+  for (const a of $$('[data-nav="plans"]')) a.hidden = !me;
   $('#top-actions').innerHTML = me
     ? `${me.dj ? `<a class="btn primary sm hide-sm" href="/studio/upload">${icon('upload')}Upload</a>` : ''}
        <div class="menu-wrap">
@@ -120,10 +126,21 @@ export function renderChrome() {
            ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a><a role="menuitem" href="/studio/live">${icon('camera')}Go live</a>` : ''}
            <a role="menuitem" href="/library">${icon('library')}Library</a>
            <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
+           ${me.isAdmin ? `<a role="menuitem" href="/admin">${icon('shield')}Reports</a>` : ''}
            <button role="menuitem" data-logout>${icon('logout')}Log out</button>
          </div>
        </div>`
     : `<a class="btn ghost sm" href="/login">Log in</a><a class="btn primary sm" href="/join">Join free</a>`;
+  renderVerifyBanner(me);
+}
+
+// Until someone confirms their email they can listen and follow, but not post.
+function renderVerifyBanner(me) {
+  let bar = $('#verify-bar');
+  const show = me && !me.demo && !me.emailVerified && !['/verify', '/reset'].includes(location.pathname);
+  if (!show) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'verify-bar'; bar.className = 'verify-bar'; bar.setAttribute('role', 'status'); view.before(bar); }
+  bar.innerHTML = `${icon('mail')}<span>Confirm your email to post. We sent a link to <b>${esc(me.email)}</b>.</span><button class="btn sm" data-resend-verify>Resend</button>`;
 }
 
 function closeMenu() {
@@ -279,7 +296,7 @@ onLiveMessage(m => {
 
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href]');
-  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open]');
+  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-share-card],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open],[data-report],[data-resend-verify]');
 
   if (!e.target.closest('.menu-wrap')) closeMenu();
 
@@ -295,6 +312,7 @@ document.addEventListener('click', e => {
       return;
     }
     if (d.playNext) { const m = cachedMix(d.playNext); if (m) playNext(m); return; }
+    if (d.shareCard) { e.preventDefault(); const m = cachedMix(d.shareCard); if (m) import('./sharecard.js').then(x => x.openShareCard(m)); return; }
     if (d.seek) { e.preventDefault(); playAt(d.seek, +d.t); return; }
     if (d.like) { e.preventDefault(); toggleLike(d.like); return; }
     if (d.follow) { e.preventDefault(); toggleFollow(d.follow, d.userId); return; }
@@ -313,6 +331,12 @@ document.addEventListener('click', e => {
     if ('queueOpen' in d) { toggleQueue(true); return; }
     if ('menu' in d) { const m = $('#menu'); m.hidden = !m.hidden; act.setAttribute('aria-expanded', String(!m.hidden)); return; }
     if (d.href) { go(d.href); return; }
+    if (d.report) { e.preventDefault(); const [kind, id] = d.report.split(':'); import('./report.js').then(x => x.openReport(kind, id)); return; }
+    if ('resendVerify' in d) {
+      act.disabled = true;
+      api('/api/verify/resend', { method: 'POST' }).then(() => toast('Sent. Check your inbox (and spam).')).catch(err => { act.disabled = false; toast(err.message); });
+      return;
+    }
   }
 
   if (a && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
