@@ -70,16 +70,3 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 ## Company & legal pages
 
 The site-wide footer has © year, “All rights reserved”, a trademark line, and links to **About, Contact, Terms of Service, Privacy Policy, Cookie Policy and Copyright & takedowns**. The legal pages are plain-language **templates**, marked as such on the page. A lawyer needs to complete them (company name, address, governing law) before launch. The contact emails use the placeholder domain `cueup.example`. The logo uses ™, which you can use before registering; ® is only allowed once the trademark is registered.
-
-## Before this goes public
-
-This is a working prototype, not production infrastructure. To launch it you'd need:
-- **Music licensing.** DJ mixes contain other artists' recordings. Real platforms have licensing deals (for example with PROs and labels) or content ID. Don't host real mixes publicly without that.
-- **A real database and file storage** (for example Postgres plus S3 or R2) in place of the JSON file and local folder.
-- **Email verification, password reset, reporting and moderation for comments**, and rate limiting.
-- **HTTPS**, and the `Secure` flag on the session cookie.
-- **A media server for Live.** Direct browser-to-browser streaming is fine for testing and small audiences. For real traffic, route streams through a service like LiveKit, Mux, Cloudflare Stream or Agora, and add a TURN server so viewers on strict networks can connect. You’d also want live moderation (reporting, muting chat, blocking) and recording/replays.
-- **Ticketing**, if you want to sell tickets rather than link out to them.
-- **A trademark check on the name "Cueup"** before you commit to it.
-
-All DJs, listeners, mixes, venues and comments in the demo are fictional. Booking emails use example.com.
