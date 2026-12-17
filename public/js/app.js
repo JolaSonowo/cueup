@@ -44,6 +44,7 @@ const ROUTES = [
   [/^\/reset$/, V.viewReset],
   [/^\/verify$/, V.viewVerify],
   [/^\/admin$/, needUser(V.viewAdmin)],
+  [/^\/promoter$/, needUser(V.viewPromoter)],
   [/^\/welcome$/, needUser(V.viewWelcome)],
   [/^\/settings$/, needUser(V.viewSettings)],
   [/^\/studio$/, needUser(V.viewStudio)],
@@ -117,16 +118,17 @@ export function renderChrome() {
   $('#nav-library').hidden = !me;
   for (const a of $$('[data-nav="plans"]')) a.hidden = !me;
   $('#top-actions').innerHTML = me
-    ? `${me.dj ? `<a class="btn primary sm hide-sm" href="/studio/upload">${icon('upload')}Upload</a>` : ''}
+    ? `${me.dj ? `<a class="btn primary sm hide-sm" href="/studio/upload">${icon('upload')}Upload</a>` : me.promoter ? `<a class="btn primary sm hide-sm" href="/studio/event/new">${icon('plus')}Post event</a>` : ''}
        <div class="menu-wrap">
          <button class="me-btn" data-menu aria-haspopup="true" aria-expanded="false" aria-label="Account menu">${avatar(me, 'sm')}</button>
          <div class="menu" id="menu" role="menu" hidden>
            <div class="menu-head">${avatar(me, 'md')}<div><strong>${esc(me.name)}</strong><div class="dim small">@${esc(me.handle)}${me.dj ? ' · DJ' : ''}</div></div></div>
            <a role="menuitem" href="/u/${esc(me.handle)}">${icon('user')}Your profile</a>
            ${me.dj ? `<a role="menuitem" href="/studio">${icon('disc')}Studio</a><a role="menuitem" href="/studio/live">${icon('camera')}Go live</a>` : ''}
+           ${me.promoter ? `<a role="menuitem" href="/promoter">${icon('ticket')}Promoter dashboard</a><a role="menuitem" href="/studio/event/new">${icon('plus')}Post an event</a>` : ''}
            <a role="menuitem" href="/library">${icon('library')}Library</a>
            <a role="menuitem" href="/settings">${icon('settings')}Settings</a>
-           ${me.isAdmin ? `<a role="menuitem" href="/admin">${icon('shield')}Reports</a>` : ''}
+           ${me.isAdmin ? `<a role="menuitem" href="/admin">${icon('shield')}Admin</a>` : ''}
            <button role="menuitem" data-logout>${icon('logout')}Log out</button>
          </div>
        </div>`
@@ -233,7 +235,7 @@ async function demoLogin(as) {
     renderChrome();
     closeModal();
     toast(`Signed in as ${user.name} (demo)`);
-    go(as === 'dj' ? '/studio' : '/');
+    go({ dj: '/studio', promoter: '/promoter', admin: '/admin' }[as] || '/');
   } catch (err) { toast(err.message); }
 }
 
@@ -243,6 +245,29 @@ async function logout() {
   setMe(null);
   renderChrome();
   go('/');
+}
+
+async function becomePromoter() {
+  if (!requireAuth('Create your promoter profile')) return;
+  try {
+    const { user } = await api('/api/me', { method: 'PATCH', body: { becomePromoter: true } });
+    setMe(user);
+    renderChrome();
+    toast('You’re a promoter on Cueup now. Post your first event.');
+    go('/promoter');
+  } catch (err) { toast(err.message); }
+}
+
+async function toggleSaveEvent(id) {
+  if (!requireAuth('Save events for later')) return;
+  const on = !session.saved.has(id);
+  const paint = v => { for (const b of $$(`[data-save-event="${CSS.escape(id)}"]`)) { b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); b.querySelector('span').textContent = v ? 'Saved' : 'Save'; } };
+  on ? session.saved.add(id) : session.saved.delete(id);
+  paint(on);
+  try {
+    await api(`/api/events/${id}/save`, { method: on ? 'POST' : 'DELETE' });
+    toast(on ? 'Saved. Find it under Plans.' : 'Removed from saved');
+  } catch (err) { on ? session.saved.delete(id) : session.saved.add(id); paint(!on); toast(err.message); }
 }
 
 async function becomeDj() {
@@ -267,7 +292,7 @@ function renderFooter() {
     </div>
     <nav class="footer-cols" aria-label="Footer">
       <div><h3>Cueup</h3><a href="/about">About</a><a href="/contact">Contact</a><a href="/genres">Genres</a><a href="/events">Events</a></div>
-      <div><h3>For DJs</h3><a href="/join?dj=1">Join as a DJ</a><a href="/studio">Studio</a><a href="/studio/live">Go live</a></div>
+      <div><h3>For DJs &amp; promoters</h3><a href="/join?role=dj">Join as a DJ</a><a href="/join?role=promoter">Join as a promoter</a><a href="/studio">Studio</a><a href="/studio/live">Go live</a></div>
       <div><h3>Legal</h3><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/cookies">Cookie Policy</a><a href="/copyright">Copyright &amp; takedowns</a></div>
     </nav>
   </div>
@@ -296,7 +321,7 @@ onLiveMessage(m => {
 
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href]');
-  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-share-card],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open],[data-report],[data-resend-verify]');
+  const act = e.target.closest('[data-rsvp],[data-play],[data-play-all],[data-play-next],[data-seek],[data-like],[data-follow],[data-share],[data-share-card],[data-demo],[data-logout],[data-become-dj],[data-delete-comment],[data-scroll],[data-modal-close],[data-queue-jump],[data-queue-remove],[data-queue-clear],[data-menu],[data-href],[data-queue-open],[data-report],[data-resend-verify],[data-save-event],[data-become-promoter]');
 
   if (!e.target.closest('.menu-wrap')) closeMenu();
 
@@ -320,6 +345,8 @@ document.addEventListener('click', e => {
     if (d.demo) { demoLogin(d.demo); return; }
     if ('logout' in d) { logout(); return; }
     if ('becomeDj' in d) { becomeDj(); return; }
+    if ('becomePromoter' in d) { becomePromoter(); return; }
+    if (d.saveEvent) { e.preventDefault(); toggleSaveEvent(d.saveEvent); return; }
     if (d.deleteComment) {
       if (!confirm('Delete this comment?')) return;
       api(`/api/comments/${d.deleteComment}`, { method: 'DELETE' }).then(() => { act.closest('.comment')?.remove(); toast('Comment deleted'); }).catch(err => toast(err.message));

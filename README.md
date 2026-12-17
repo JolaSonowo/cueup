@@ -1,6 +1,6 @@
 # Cueup
 
-The home of DJ mixes. Stream full DJ sets, watch DJs live (TikTok-style), follow the DJs you love, and find the parties they’re playing next. DJs upload mixes, go live from their own setup, and post events.
+The home of DJ mixes. Stream full DJ sets, watch DJs live (TikTok-style), follow the DJs you love, and find the parties they’re playing next. DJs upload mixes, go live from their own setup, and post events. Promoters list their nights, book DJs and see who’s coming.
 
 ## Run it
 
@@ -13,7 +13,14 @@ npm start
 
 Open http://localhost:3000. Use `PORT=4000 npm start` to change the port.
 
-On the landing page, **Try the demo** signs you in as a listener, Ayo from London, whose friends and follows are already set up. **See the DJ Studio** signs you in as the DJ Kemi Kuts. You can also create real accounts.
+The log-in and join pages have four demo buttons, handy for showing Cueup to someone:
+
+- **Demo listener**: Ayo from London, with friends, follows and plans already set up.
+- **Demo DJ**: Kemi Kuts, opening the Studio.
+- **Demo promoter**: Lowlight, a London promoter, opening the promoter dashboard.
+- **Demo admin**: the Cueup team account, opening the admin dashboard. This button only appears when the site isn't on https, so a public demo site can't be moderated by strangers. Set `DEMO_ADMIN=1` to force it on.
+
+You can also create real accounts.
 
 `npm run reset` wipes all data and starts again from the demo world.
 
@@ -28,7 +35,7 @@ Chosen in one place only: **Settings → Appearance** (**Auto**, Dark or Light).
 ## What’s where
 
 - **Home**: short on purpose, and all about mixes. Pick up where you left off, New from DJs you follow, what’s on near you, and genres.
-- **Plans** (when signed in): every upcoming event you said you’re going to, grouped by day.
+- **Plans** (when signed in): every upcoming event you said you’re going to, grouped by day, then events you’ve **saved** for later. Saving (the bookmark on an event page) is private; going is visible to friends unless you turn that off.
 - **Explore**: **Top DJs this week** (a top 5 per genre, switchable with tabs), then **DJs to follow**, then a row of **music genres** linking to the full **Genres** page (`/genres`: every genre with its description, mix count, typical BPM and that week’s top DJs). After that: trending, fresh drops and hot in your city.
 - **Genre pages** open with that genre’s **Top 5 DJs this week**. The chart score for each DJ covers the last 7 days of activity on their mixes in that genre: plays ×2, hearts ×3, comments ×2 and new followers ×4, plus a smaller boost from their mixes’ overall popularity that fades over about a month. ▲/▼ shows movement against the week before, and **New** marks DJs who weren’t in last week’s chart.
 - **Live**: a vertical, swipeable feed of DJs streaming right now (↑/↓ on a keyboard). Each one has live chat, hearts (tap Love or double-tap), a viewer count and a follow button. **For you** and **Following** tabs. When a DJ you follow goes live you get an alert, the Live tab shows a red dot, and they appear first in the Live feed.
@@ -51,6 +58,22 @@ Chosen in one place only: **Settings → Appearance** (**Auto**, Dark or Light).
 - Nothing is public until the DJ presses **Publish**. If the upload is still running, the mix goes live the moment it finishes.
 
 Automatic song recognition (AudD, ACRCloud) is a paid service, so it isn't included. The tracklist importer covers most DJs, since their software already records what they played.
+
+**Promoters** pick Promoter when they join (`/join?role=promoter`), or turn it on in Settings. They get:
+
+- a **promoter dashboard** (`/promoter`): going, saved, page views and followers at the top, new RSVPs per day for the last 30 days, and every upcoming and past event with its own going / saved / views numbers, how many joined this week, and a warning when there's no ticket link;
+- **Post an event** with a **lineup picker** that searches Cueup DJs. Booked DJs show on the event page and the event appears on their profiles;
+- a public page listing their upcoming nights, which people can follow.
+
+DJs can post events too. Either way, DJs on the lineup can post the night's official recording afterwards.
+
+**The admin dashboard** (`/admin`, for the emails in `ADMIN_EMAILS`) has five tabs:
+
+- **Overview**: people, DJs, promoters, live mixes, plays, events and open reports, then charts of sign-ups, plays and RSVPs per day for the last 30 days, and the top mixes, genres and cities. Each chart can be shown as a table.
+- **Users**: search and filter by role, confirm someone's email, make or remove a promoter, suspend or restore.
+- **Mixes**: search and filter by status, remove or restore.
+- **Events**: upcoming or past, edit or delete any event.
+- **Reports**: reports and copyright notices (see *Running a private beta*).
 
 DJ features stay out of the way for listeners. The only entry points are a small “Are you a DJ?” strip at the bottom of the landing page (`/join?dj=1`) and **Become a DJ** in Settings. DJs get a **Studio** to upload mixes, **go live**, post events, and edit their profile (bio, genres, links and an optional booking contact).
 
@@ -86,6 +109,10 @@ data/               database (db.json) and uploaded audio/covers, created on fir
 ## Company & legal pages
 
 The site-wide footer has © year, “All rights reserved”, a trademark line, and links to **About, Contact, Terms of Service, Privacy Policy, Cookie Policy and Copyright & takedowns**. The legal pages are plain-language **templates**, marked as such on the page. A lawyer needs to complete them (company name, address, governing law) before launch. The contact emails use the placeholder domain `cueup.example`. The logo uses ™, which you can use before registering; ® is only allowed once the trademark is registered.
+
+## Mobile apps later
+
+The website talks to the server only through a JSON API, and iOS and Android apps can use the same one. Nothing needs rebuilding. Apps sign in for a token (`POST /api/v1/auth/token`) and send it as `Authorization: Bearer …`. Everything is documented in [docs/API.md](docs/API.md).
 
 ## Running a private beta
 
@@ -127,6 +154,18 @@ Without an email key, the confirmation and reset emails are printed in the termi
 6. Sign up with your admin email, confirm it, and you'll see **Reports** in the account menu. Then send out invite codes.
 
 To update, `git pull`, rebuild the image, and run `docker rm -f cueup` followed by the same `docker run` command. Your data stays in `/srv/cueup`.
+
+### Keeping everything in your name
+
+Every piece of Cueup should sit in accounts you own, so nobody else can lock you out:
+
+- **Code:** the GitHub repository, on your GitHub account.
+- **Server:** the Oracle Cloud (or Render/Fly) account, signed up with your email and card.
+- **Database and uploads:** they live on that server in `/srv/cueup` (`db.json`, `backups/` and `media/`). Copying that folder is a complete copy of Cueup's data.
+- **Domain:** registered in your name (for example with Cloudflare Registrar or Porkbun, about $10 a year for a .com). Turn on auto-renew.
+- **Email:** the Brevo (or Resend) account and its API key.
+
+Keep the passwords in a password manager, and turn on two-factor sign-in for GitHub, the hosting account and the domain registrar.
 
 ### What a beta still doesn't cover
 

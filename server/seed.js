@@ -274,8 +274,9 @@ export function seed() {
     for (const e of events) if (e.city === u.city && r() < 0.45) rsvps.push({ userId: u.id, eventId: e.id, at: now - Math.floor(r() * 5) * DAY });
   }
 
-  const db = { version: 4, createdAt: now, users, mixes, likes, follows, comments, plays, events, rsvps, presence: {}, sessions: {} };
+  const db = { version: 5, createdAt: now, users, mixes, likes, follows, comments, plays, events, rsvps, eventSaves: [], presence: {}, sessions: {} };
   addPastNights(db, now);
+  addPromoters(db, now);
   return db;
 }
 
@@ -314,5 +315,64 @@ export function addPastNights(db, now) {
       description: `The official recording from ${title} at ${venue}, London. ${MOODS[genre]}`,
       createdAt: now - (daysAgo - 2) * DAY, plays: playCount, baseLikes: Math.floor(playCount * 0.05),
     });
+  }
+}
+
+// Promoters who run nights and book Cueup DJs. handle, name, city, genres, bio
+const PROMOTERS = [
+  ['lowlight', 'Lowlight', 'london', ['tech-house', 'house', 'amapiano'], 'Small rooms, big systems. Monthly parties across South London since 2019.'],
+  ['night-shift-nyc', 'Night Shift NYC', 'new-york', ['techno', 'house', 'deep-house'], 'Warehouse parties in Brooklyn and Queens. No phones on the dancefloor.'],
+  ['eko-after-dark', 'Eko After Dark', 'lagos', ['afrobeats', 'amapiano', 'afro-house'], 'Lagos rooftops and beach sessions, every Friday and Sunday.'],
+  ['sunset-social-la', 'Sunset Social', 'los-angeles', ['melodic-techno', 'afro-house', 'disco'], 'Day parties and sunset sessions around Los Angeles.'],
+];
+
+// v5: promoter accounts with their own events, saved events, and a few months of history so the admin analytics have something to show.
+export function addPromoters(db, now) {
+  const r = rng('cueup-promoters');
+  db.eventSaves ||= [];
+  const djs = db.users.filter(u => u.dj);
+  const listeners = db.users.filter(u => !u.dj && !u.promoter);
+  for (const [handle, name, city, genres, bio] of PROMOTERS) {
+    if (db.users.some(u => u.handle === handle)) continue;
+    const p = {
+      id: newId(), handle, name, email: `${handle}@demo.cueup.invalid`, salt: crypto.randomBytes(16).toString('hex'), hash: crypto.randomBytes(64).toString('hex'),
+      city, genres, demo: true, onboarded: true, emailVerified: true, createdAt: now - Math.floor(60 + r() * 200) * DAY, dj: null,
+      promoter: { bio, links: { instagram: '', website: '' }, baseFollowers: Math.floor(800 + r() * 9000) },
+    };
+    if (handle === 'lowlight') p.demoLogin = 'promoter';
+    db.users.push(p);
+    for (let i = 0; i < 4; i++) {
+      const genre = genres[i % genres.length];
+      const pool = djs.filter(d => d.dj.genres.includes(genre));
+      const near = pool.filter(d => d.city === city);
+      const lineup = [...new Set([pick(r, near.length ? near : pool.length ? pool : djs), pick(r, pool.length ? pool : djs), pick(r, djs)])].slice(0, 2 + Math.floor(r() * 2)).map(d => d.id);
+      const id = newId();
+      const e = {
+        id, title: pick(r, EVENT_NAMES[genre]), hostId: p.id, lineup, genre,
+        date: new Date(now + Math.floor(3 + i * 9 + r() * 6) * DAY).toISOString().slice(0, 10), time: pick(r, ['21:00', '22:00', '23:00', '15:00']),
+        venue: pick(r, VENUES), city, ...venueCoords(city, id), price: priceFor(city, r), link: 'https://tickets.example.com/' + id, description: pick(r, EVENT_BLURBS),
+        baseGoing: Math.floor(60 + r() * 500), views: Math.floor(400 + r() * 4000), demo: true, createdAt: now - Math.floor(2 + r() * 20) * DAY,
+      };
+      db.events.push(e);
+      for (const u of listeners) {
+        if (u.city === city && r() < 0.5) db.rsvps.push({ userId: u.id, eventId: id, at: now - Math.floor(r() * 14 * DAY) });
+        else if (r() < 0.08) db.eventSaves.push({ userId: u.id, eventId: id, at: now - Math.floor(r() * 14 * DAY) });
+      }
+    }
+  }
+  // The staff account used by the "Demo admin" button.
+  if (!db.users.some(u => u.demoLogin === 'admin')) {
+    db.users.push({ id: newId(), handle: 'cueup-team', name: 'Cueup Team', email: 'team@demo.cueup.invalid', salt: crypto.randomBytes(16).toString('hex'), hash: crypto.randomBytes(64).toString('hex'), city: 'london', genres: [], demo: true, onboarded: true, emailVerified: true, createdAt: now - 160 * DAY, dj: null, demoLogin: 'admin', staff: true });
+  }
+  // Spread sign-up dates over the last five months, growing towards today.
+  for (const u of db.users) if (u.demo && !u.demoHistory) { u.createdAt = now - Math.floor(Math.pow(r(), 1.7) * 150) * DAY - Math.floor(r() * DAY); u.demoHistory = true; }
+  // Daily listening for the last 60 days, ramping up.
+  const live = db.mixes.filter(m => m.status === 'live');
+  if (!db.plays.some(x => x.demoHistory)) {
+    for (let d = 60; d >= 1; d--) {
+      const n = Math.floor((40 + (60 - d) * 3.2) * (0.8 + r() * 0.4) * ([0, 6].includes(new Date(now - d * DAY).getDay()) ? 1.35 : 1));
+      for (let i = 0; i < n; i++) db.plays.push({ userId: pick(r, listeners).id, mixId: pick(r, live).id, at: now - d * DAY + Math.floor(r() * DAY), demoHistory: true });
+    }
+    db.plays.sort((a, b) => a.at - b.at);
   }
 }

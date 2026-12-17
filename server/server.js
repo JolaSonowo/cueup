@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { GENRES, GENRE_INDEX, CITY_INDEX, distanceKm, venueCoords, rng, pick } from '../public/js/shared.js';
-import { seed, addPastNights } from './seed.js';
+import { seed, addPastNights, addPromoters } from './seed.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -24,6 +24,8 @@ const SECURE = BASE_URL.startsWith('https://');
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
 // Comma-separated codes. When set, sign-up needs one of them (a private beta).
+// The "Demo admin" button. On by default only for local demos (not https), so a public demo site can't be moderated by anyone.
+const DEMO_ADMIN = DEMO && (process.env.DEMO_ADMIN ? process.env.DEMO_ADMIN === '1' : !BASE_URL.startsWith('https://'));
 const INVITE_CODES = new Set((process.env.INVITE_CODES || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
 const DAY = 86400000;
 const MAX_AUDIO = 600 * 1024 * 1024;
@@ -36,16 +38,17 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(COVER_DIR, { recursive: true });
-const emptyWorld = () => ({ version: 4, createdAt: Date.now(), users: [], mixes: [], likes: [], follows: [], comments: [], plays: [], events: [], rsvps: [], tokens: [], reports: [], presence: {}, sessions: {} });
+const emptyWorld = () => ({ version: 5, eventSaves: [], createdAt: Date.now(), users: [], mixes: [], likes: [], follows: [], comments: [], plays: [], events: [], rsvps: [], tokens: [], reports: [], presence: {}, sessions: {} });
 let db = fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : DEMO ? seed() : emptyWorld();
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10);
 
 // Upgrades. If nobody has signed up yet, just rebuild the demo world from the latest seed.
-const SEED_VERSION = 4;
+const SEED_VERSION = 5;
 if (DEMO && db.users.length && (db.version || 1) < SEED_VERSION && db.users.every(u => u.demo)) db = seed();
 db.tokens ||= [];
+db.eventSaves ||= [];
 db.reports ||= [];
 for (const u of db.users) if (u.demo) u.emailVerified = true;
 // v1 stored "gigs" on DJ profiles; v2 has first-class events with RSVPs.
@@ -72,6 +75,11 @@ if ((db.version || 1) < 3) {
 if ((db.version || 1) < 4) {
   if (db.users.some(u => u.demoLogin)) addPastNights(db, Date.now());
   db.version = 4;
+}
+// v5 added promoters and saved events. Give an existing demo world some promoters and listening history.
+if ((db.version || 1) < 5) {
+  if (db.users.some(u => u.demoLogin)) addPromoters(db, Date.now());
+  db.version = 5;
 }
 // Keep upcoming demo events in the future so the Events page never goes empty. Past nights stay put.
 for (const e of db.events) while (e.demo && !e.past && e.date < todayStr()) e.date = addDays(e.date, 28);
@@ -166,7 +174,7 @@ function counts() {
 }
 
 function miniUser(u) {
-  return { id: u.id, handle: u.handle, name: u.name, city: u.city, isDj: !!u.dj, avatar: u.avatar ? `/media/covers/${u.avatar}` : null };
+  return { id: u.id, handle: u.handle, name: u.name, city: u.city, isDj: !!u.dj, isPromoter: !!u.promoter, avatar: u.avatar ? `/media/covers/${u.avatar}` : null };
 }
 
 function pubMix(m, c, { full = false } = {}) {
@@ -195,7 +203,7 @@ function recordingEvent(me, eventId) {
   return e.id;
 }
 
-function followerCount(u, c) { return (u.dj?.baseFollowers || 0) + (c.followers[u.id] || 0); }
+function followerCount(u, c) { return (u.dj?.baseFollowers || u.promoter?.baseFollowers || 0) + (c.followers[u.id] || 0); }
 const isFollowing = (me, u) => !!me && db.follows.some(f => f.from === me.id && f.to === u.id);
 const followingSet = me => new Set(me ? db.follows.filter(f => f.from === me.id).map(f => f.to) : []);
 const likedSet = me => new Set(me ? db.likes.filter(l => l.userId === me.id).map(l => l.mixId) : []);
@@ -208,7 +216,9 @@ function meFull(u) {
   return {
     ...miniUser(u), email: u.email, genres: u.genres, onboarded: !!u.onboarded,
     dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable, lastGenre: u.dj.lastGenre || null } : null,
-    following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId), privateGoing: !!u.privateGoing, demo: !!u.demo,
+    promoter: u.promoter ? { bio: u.promoter.bio, links: u.promoter.links } : null,
+    following: [...followingSet(u)], liked: [...likedSet(u)], going: db.rsvps.filter(x => x.userId === u.id).map(x => x.eventId),
+    saved: db.eventSaves.filter(x => x.userId === u.id).map(x => x.eventId), privateGoing: !!u.privateGoing, demo: !!u.demo,
     emailVerified: !!u.emailVerified || !!u.demo, isAdmin: isAdmin(u),
   };
 }
@@ -255,6 +265,7 @@ function eventCtx(me, cityId) {
   return {
     counts, friends: me ? friendIdsOf(me) : new Set(),
     mine: new Set(me ? db.rsvps.filter(x => x.userId === me.id).map(x => x.eventId) : []),
+    saved: new Set(me ? db.eventSaves.filter(x => x.userId === me.id).map(x => x.eventId) : []),
     here: CITY_INDEX[cityId] || CITY_INDEX[me?.city] || CITY_INDEX.london,
   };
 }
@@ -268,7 +279,7 @@ function pubEvent(e, x, { full = false } = {}) {
     id: e.id, title: e.title, date: e.date, time: e.time, venue: e.venue, city: e.city, lat: e.lat, lng: e.lng, genre: e.genre,
     price: e.price, link: e.link, description: full ? e.description : undefined,
     host: host ? miniUser(host) : null, lineup: e.lineup.map(userById).filter(Boolean).map(miniUser),
-    going: (e.baseGoing || 0) + (x.counts[e.id] || 0), friendsGoing, rsvp: x.mine.has(e.id),
+    going: (e.baseGoing || 0) + (x.counts[e.id] || 0), friendsGoing, rsvp: x.mine.has(e.id), saved: x.saved.has(e.id),
     km: Math.round(distanceKm(x.here, e)),
   };
 }
@@ -299,8 +310,17 @@ function eventInput(b) {
 }
 function ownEvent(me, id) {
   const e = db.events.find(x => x.id === id) || fail(404, 'Event not found');
-  if (e.hostId !== requireDj(me).id) fail(403, 'Not your event');
+  if (e.hostId !== requireHost(me).id && !isAdmin(me)) fail(403, 'Not your event');
   return e;
+}
+// DJs and promoters can post events.
+const requireHost = me => (requireUser(me).dj || me.promoter ? me : fail(403, 'Only DJ and promoter accounts can post events'));
+// The DJs booked for a night, as ids. A DJ posting their own night is always on it.
+function lineupInput(b, me) {
+  const ids = Array.isArray(b.lineup) ? b.lineup.slice(0, 12).map(String) : null;
+  const lineup = ids ? ids.map(userById).filter(u => u?.dj && !u.disabledAt).map(u => u.id) : null;
+  if (lineup === null) return null;
+  return me.dj && !me.promoter ? [...new Set([me.id, ...lineup])] : [...new Set(lineup)];
 }
 
 /* ---------- friends activity ---------- */
@@ -394,10 +414,12 @@ function parseCookies(req) {
 // Session and email tokens are stored hashed, so a leaked database can't be used to sign in.
 const hashToken = t => crypto.createHash('sha256').update(String(t)).digest('base64url');
 const SESSION_DAYS = 30;
+const bearerToken = req => /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || null;
 function sessionUser(req) {
-  const tok = parseCookies(req).cu_session;
+  const tok = bearerToken(req) || parseCookies(req).cu_session;
   const s = tok && db.sessions[hashToken(tok)];
   if (!s || now() - s.at > SESSION_DAYS * DAY) return null;
+  if (now() - s.at > DAY) { s.at = now(); save(); } // stay signed in while in use
   const u = userById(s.userId);
   return u && !u.disabledAt ? u : null;
 }
@@ -475,7 +497,7 @@ function sendVerify(u) {
   return sendMail(u.email, 'Confirm your email for Cueup', `Hi ${u.name},\n\nConfirm your email to start posting on Cueup:\n${BASE_URL}/verify?token=${raw}\n\nThe link works for 3 days. If you didn't sign up, ignore this email.`);
 }
 const requireVerified = me => (requireUser(me).emailVerified || me.demo ? me : fail(403, 'Confirm your email first. Check your inbox for the link.'));
-const isAdmin = u => !!u && !!u.emailVerified && ADMIN_EMAILS.has(u.email);
+const isAdmin = u => !!u && ((DEMO_ADMIN && u.demoLogin === 'admin') || (!!u.emailVerified && ADMIN_EMAILS.has(u.email)));
 const requireAdmin = me => (isAdmin(requireUser(me)) ? me : fail(403, 'Admins only'));
 
 const requireUser = me => me || fail(401, 'Sign in to do that');
@@ -492,7 +514,7 @@ function removeFile(dir, name) { if (name) fs.rm(path.join(dir, name), { force: 
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
 
-route('GET', '/api/me', ({ me }) => ({ user: me ? meFull(me) : null, demo: DEMO, inviteOnly: INVITE_CODES.size > 0 }));
+route('GET', '/api/me', ({ me }) => ({ user: me ? meFull(me) : null, demo: DEMO, demoAdmin: DEMO_ADMIN, inviteOnly: INVITE_CODES.size > 0 }));
 route('GET', '/api/health', () => ({ ok: true }));
 
 route('POST', '/api/signup', async ({ req, res }) => {
@@ -507,11 +529,14 @@ route('POST', '/api/signup', async ({ req, res }) => {
   const u = {
     id: newId(), handle: uniqueHandle(name), name, email, ...hashPassword(b.password), city: validCity(b.city),
     genres: [], onboarded: false, createdAt: now(), emailVerified: false,
-    dj: b.isDj ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } } : null,
+    dj: b.isDj || b.role === 'dj' ? { bio: '', genres: [], bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } } : null,
+    promoter: b.role === 'promoter' ? { bio: '', links: { instagram: '', website: '' } } : null,
   };
   db.users.push(u);
-  startSession(res, u);
   sendVerify(u);
+  // Apps pass a device name and get a token back instead of a cookie.
+  if (b.device) return { user: meFull(u), token: appToken(u, b.device), expiresInDays: SESSION_DAYS };
+  startSession(res, u);
   return { user: meFull(u) };
 });
 
@@ -530,7 +555,9 @@ route('POST', '/api/login', async ({ req, res }) => {
 route('POST', '/api/demo-login', async ({ req, res }) => {
   if (!DEMO) fail(404, 'Demo mode is off');
   const b = await readJson(req);
-  const u = db.users.find(x => x.demoLogin === (b.as === 'dj' ? 'dj' : 'listener'));
+  const as = ['dj', 'promoter', 'admin'].includes(b.as) ? b.as : 'listener';
+  if (as === 'admin' && !DEMO_ADMIN) fail(404, 'Demo admin is off');
+  const u = db.users.find(x => x.demoLogin === as) || fail(404, 'That demo account isn’t set up');
   startSession(res, u);
   return { user: meFull(u) };
 });
@@ -729,6 +756,11 @@ route('PATCH', '/api/me', async ({ req, me }) => {
   if ('onboarded' in b) me.onboarded = !!b.onboarded;
   if ('privateGoing' in b) me.privateGoing = !!b.privateGoing;
   if (b.becomeDj && !me.dj) me.dj = { bio: '', genres: me.genres.slice(0, 3), bookable: false, links: { booking: '', instagram: '', soundcloud: '', website: '' } };
+  if (b.becomePromoter && !me.promoter) me.promoter = { bio: '', links: { instagram: '', website: '' } };
+  if (b.promoter && me.promoter) {
+    if ('bio' in b.promoter) me.promoter.bio = str(b.promoter.bio, 600);
+    if (b.promoter.links) me.promoter.links = { instagram: urlOrEmpty(b.promoter.links.instagram), website: urlOrEmpty(b.promoter.links.website) };
+  }
   if (b.dj && me.dj) {
     const d = b.dj;
     if ('bio' in d) me.dj.bio = str(d.bio, 600);
@@ -780,6 +812,7 @@ route('GET', '/api/events', ({ url, me }) => {
 
 route('GET', '/api/events/:id', ({ params, me }) => {
   const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  if (me?.id !== e.hostId) { e.views = (e.views || 0) + 1; save(); }
   const x = eventCtx(me, e.city);
   const c = counts();
   return {
@@ -794,10 +827,12 @@ route('GET', '/api/events/:id', ({ params, me }) => {
 });
 
 route('POST', '/api/events', async ({ req, me }) => {
-  requireVerified(requireDj(me));
-  const input = eventInput(await readJson(req));
+  requireVerified(requireHost(me));
+  const body = await readJson(req);
+  const input = eventInput(body);
+  const lineup = lineupInput(body, me) || (me.dj ? [me.id] : []);
   const id = newId();
-  const e = { id, hostId: me.id, lineup: [me.id], ...input, ...venueCoords(input.city, id + input.venue), baseGoing: 0, createdAt: now() };
+  const e = { id, hostId: me.id, lineup, ...input, ...venueCoords(input.city, id + input.venue), baseGoing: 0, createdAt: now() };
   db.events.push(e);
   save();
   return { event: pubEvent(e, eventCtx(me)) };
@@ -805,9 +840,11 @@ route('POST', '/api/events', async ({ req, me }) => {
 
 route('PATCH', '/api/events/:id', async ({ req, params, me }) => {
   const e = ownEvent(me, params.id);
-  const input = eventInput(await readJson(req));
+  const body = await readJson(req);
+  const input = eventInput(body);
+  const lineup = lineupInput(body, userById(e.hostId) || me);
   const moved = input.city !== e.city || input.venue !== e.venue;
-  Object.assign(e, input, moved ? venueCoords(input.city, e.id + input.venue) : {});
+  Object.assign(e, input, lineup ? { lineup } : {}, moved ? venueCoords(input.city, e.id + input.venue) : {});
   save();
   return { event: pubEvent(e, eventCtx(me)) };
 });
@@ -819,6 +856,21 @@ route('DELETE', '/api/events/:id', ({ params, me }) => {
   for (const m of db.mixes) if (m.eventId === e.id) m.eventId = null;
   save();
   return { ok: true };
+});
+
+// Saving is a private bookmark, separate from saying you're going.
+route('POST', '/api/events/:id/save', ({ params, me }) => {
+  requireUser(me);
+  const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  if (!db.eventSaves.some(x => x.userId === me.id && x.eventId === e.id)) db.eventSaves.push({ userId: me.id, eventId: e.id, at: now() });
+  save();
+  return { saved: true };
+});
+route('DELETE', '/api/events/:id/save', ({ params, me }) => {
+  requireUser(me);
+  db.eventSaves = db.eventSaves.filter(x => !(x.userId === me.id && x.eventId === params.id));
+  save();
+  return { saved: false };
 });
 
 route('POST', '/api/events/:id/rsvp', ({ params, me }) => {
@@ -861,7 +913,9 @@ route('GET', '/api/plans', ({ me }) => {
   const x = eventCtx(me);
   const events = db.rsvps.filter(r => r.userId === me.id).map(r => db.events.find(e => e.id === r.eventId))
     .filter(e => e && e.date >= todayStr()).sort(byDateTime).map(e => pubEvent(e, x));
-  return { events };
+  const saved = db.eventSaves.filter(r => r.userId === me.id).map(r => db.events.find(e => e.id === r.eventId))
+    .filter(e => e && e.date >= todayStr() && !x.mine.has(e.id)).sort(byDateTime).map(e => pubEvent(e, x));
+  return { events, saved };
 });
 
 route('GET', '/api/friends', ({ me }) => {
@@ -1131,13 +1185,14 @@ route('GET', '/api/users/:handle', ({ params, me }) => {
       ...miniUser(u), genres: u.genres, followers: followerCount(u, c), followingCount: c.following[u.id] || 0,
       isFollowing: isFollowing(me, u), followsYou: !!me && db.follows.some(f => f.from === u.id && f.to === me.id), own,
       dj: u.dj ? { bio: u.dj.bio, genres: u.dj.genres, links: u.dj.links, bookable: u.dj.bookable } : null,
+      promoter: u.promoter ? { bio: u.promoter.bio, links: u.promoter.links } : null,
     },
     listening: p && p.live && mixById(p.mixId) ? pubMix(mixById(p.mixId), c) : null,
     mixes: u.dj ? db.mixes.filter(m => m.djId === u.id && (isLive(m) || own)).sort((a, b) => b.createdAt - a.createdAt).map(m => pubMix(m, c)) : [],
     recent, hearted,
     followingDjs: followingUsers.filter(x => x.dj).slice(0, 20).map(x => pubDj(x, c, me)),
     friends: followingUsers.filter(x => !x.dj).slice(0, 20).map(miniUser),
-    events: db.events.filter(e => e.date >= todayStr() && e.lineup.includes(u.id)).sort(byDateTime).map(e => pubEvent(e, eventCtx(me))),
+    events: db.events.filter(e => e.date >= todayStr() && (e.lineup.includes(u.id) || e.hostId === u.id)).sort(byDateTime).map(e => pubEvent(e, eventCtx(me))),
     goingTo: (u.privateGoing && !own ? [] : db.rsvps.filter(r => r.userId === u.id)).map(r => db.events.find(e => e.id === r.eventId)).filter(e => e && e.date >= todayStr()).sort(byDateTime).slice(0, 8).map(e => pubEvent(e, eventCtx(me))),
   };
 });
@@ -1169,7 +1224,7 @@ route('GET', '/api/search', ({ url, me }) => {
   return {
     mixes: live.filter(m => has(m.title) || has(userById(m.djId)?.name) || has(GENRE_INDEX[m.genre]?.name)).sort((a, b) => b.plays - a.plays).slice(0, 30).map(m => pubMix(m, c)),
     djs: db.users.filter(u => u.dj && !u.disabledAt && (has(u.name) || has(CITY_INDEX[u.city]?.name) || u.dj.genres.some(g => has(GENRE_INDEX[g].name)))).map(u => pubDj(u, c, me)),
-    people: db.users.filter(u => !u.dj && !u.disabledAt && u.id !== me?.id && (has(u.name) || has(u.handle))).slice(0, 20).map(miniUser),
+    people: db.users.filter(u => !u.dj && !u.staff && !u.disabledAt && u.id !== me?.id && (has(u.name) || has(u.handle))).slice(0, 20).map(miniUser),
     tracks,
   };
 });
@@ -1197,6 +1252,188 @@ route('GET', '/api/suggestions', ({ me }) => {
     .map(u => ({ u, s: (u.city === me.city ? 3 : 0) + u.genres.filter(g => me.genres.includes(g)).length }))
     .sort((a, b) => b.s - a.s).slice(0, 8).map(x => ({ ...miniUser(x.u), following: isFollowing(me, x.u) }));
   return { djs, people };
+});
+
+/* ---------- promoter dashboard ---------- */
+
+// Day-by-day counts for the last `days` days, oldest first.
+function daily(list, days, at = x => x.at) {
+  const start = new Date(todayStr() + 'T00:00:00Z').getTime() - (days - 1) * DAY;
+  const out = Array.from({ length: days }, (_, i) => ({ date: new Date(start + i * DAY).toISOString().slice(0, 10), n: 0 }));
+  for (const x of list) { const i = Math.floor((at(x) - start) / DAY); if (i >= 0 && i < days) out[i].n++; }
+  return out;
+}
+
+route('GET', '/api/promoter', ({ me }) => {
+  requireHost(me);
+  const x = eventCtx(me);
+  const mine = db.events.filter(e => e.hostId === me.id);
+  const ids = new Set(mine.map(e => e.id));
+  const saves = {};
+  for (const v of db.eventSaves) if (ids.has(v.eventId)) saves[v.eventId] = (saves[v.eventId] || 0) + 1;
+  const weekAgo = now() - 7 * DAY;
+  const row = e => ({
+    ...pubEvent(e, x), views: e.views || 0, saves: saves[e.id] || 0, past: e.date < todayStr(),
+    newGoing: db.rsvps.filter(r => r.eventId === e.id && r.at > weekAgo).length,
+    recordings: db.mixes.filter(m => m.eventId === e.id && isLive(m)).length,
+  });
+  const upcoming = mine.filter(e => e.date >= todayStr()).sort(byDateTime).map(row);
+  const past = mine.filter(e => e.date < todayStr()).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20).map(row);
+  return {
+    totals: {
+      upcoming: upcoming.length, going: upcoming.reduce((a, e) => a + e.going, 0), views: upcoming.reduce((a, e) => a + e.views, 0),
+      saves: upcoming.reduce((a, e) => a + e.saves, 0), followers: followerCount(me, counts()),
+    },
+    rsvpsByDay: daily(db.rsvps.filter(r => ids.has(r.eventId)), 30),
+    upcoming, past,
+  };
+});
+
+// DJs to add to a lineup.
+route('GET', '/api/djs', ({ url }) => {
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const ids = (url.searchParams.get('ids') || '').split(',').filter(Boolean);
+  const list = ids.length ? ids.map(userById).filter(u => u?.dj)
+    : db.users.filter(u => u.dj && !u.disabledAt && (!q || u.name.toLowerCase().includes(q) || u.handle.includes(q))).slice(0, 12);
+  return { djs: list.map(miniUser) };
+});
+
+/* ---------- admin dashboard ---------- */
+
+const roleOf = u => (u.staff ? 'staff' : u.promoter ? 'promoter' : u.dj ? 'dj' : 'listener');
+
+route('GET', '/api/admin/overview', ({ me }) => {
+  requireAdmin(me);
+  const people = db.users.filter(u => !u.staff);
+  const since30 = now() - 30 * DAY;
+  const plays30 = db.plays.filter(p => p.at > since30);
+  const byMix = {}, byGenre = {}, byCity = {};
+  for (const p of plays30) byMix[p.mixId] = (byMix[p.mixId] || 0) + 1;
+  for (const [id, n] of Object.entries(byMix)) { const m = mixById(id); if (m) byGenre[m.genre] = (byGenre[m.genre] || 0) + n; }
+  for (const u of people) byCity[u.city] = (byCity[u.city] || 0) + 1;
+  const c = counts();
+  const top = (obj, n) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, n);
+  return {
+    totals: {
+      users: people.length, listeners: people.filter(u => !u.dj && !u.promoter).length, djs: people.filter(u => u.dj).length, promoters: people.filter(u => u.promoter).length,
+      newUsers7: people.filter(u => u.createdAt > now() - 7 * DAY).length, suspended: people.filter(u => u.disabledAt).length,
+      unverified: people.filter(u => !u.emailVerified && !u.demo).length,
+      mixes: db.mixes.filter(m => m.status === 'live').length, drafts: db.mixes.filter(m => m.status === 'draft').length, removed: db.mixes.filter(m => m.status === 'removed').length,
+      upcomingEvents: db.events.filter(e => e.date >= todayStr()).length, plays30: plays30.length, rsvps: db.rsvps.length,
+      openReports: db.reports.filter(r => r.status === 'open').length, liveNow: lives.size,
+    },
+    signups: daily(people, 30, u => u.createdAt),
+    plays: daily(plays30, 30),
+    rsvps: daily(db.rsvps, 30),
+    topMixes: top(byMix, 8).map(([id, n]) => ({ ...pubMix(mixById(id), c), recentPlays: n })).filter(m => m.id),
+    topGenres: top(byGenre, 8).map(([id, n]) => ({ id, name: GENRE_INDEX[id]?.name || id, plays: n })),
+    topCities: top(byCity, 8).map(([id, n]) => ({ id, name: CITY_INDEX[id]?.name || id, users: n })),
+  };
+});
+
+const page = url => ({ q: (url.searchParams.get('q') || '').trim().toLowerCase(), offset: Math.max(0, +url.searchParams.get('offset') || 0), size: 50 });
+
+route('GET', '/api/admin/users', ({ url, me }) => {
+  requireAdmin(me);
+  const { q, offset, size } = page(url);
+  const role = url.searchParams.get('role') || '';
+  const mixes = {}, events = {};
+  for (const m of db.mixes) mixes[m.djId] = (mixes[m.djId] || 0) + 1;
+  for (const e of db.events) events[e.hostId] = (events[e.hostId] || 0) + 1;
+  const list = db.users.filter(u => (!q || u.name.toLowerCase().includes(q) || u.email.includes(q) || u.handle.includes(q))
+    && (!role || (role === 'suspended' ? u.disabledAt : roleOf(u) === role))).sort((a, b) => b.createdAt - a.createdAt);
+  return {
+    total: list.length,
+    users: list.slice(offset, offset + size).map(u => ({
+      ...miniUser(u), email: u.email, role: roleOf(u), createdAt: u.createdAt, verified: !!u.emailVerified || !!u.demo, demo: !!u.demo,
+      suspended: !!u.disabledAt, strikes: u.strikes || 0, mixes: mixes[u.id] || 0, events: events[u.id] || 0, admin: isAdmin(u),
+    })),
+  };
+});
+
+route('POST', '/api/admin/users/:id', async ({ req, params, me }) => {
+  requireAdmin(me);
+  const u = userById(params.id) || fail(404, 'User not found');
+  const { action } = await readJson(req);
+  if (u.id === me.id || isAdmin(u)) fail(400, 'You can’t change an admin account here');
+  if (action === 'suspend') { u.disabledAt = now(); endSessionsFor(u); }
+  else if (action === 'restore') { delete u.disabledAt; u.strikes = 0; }
+  else if (action === 'verify') u.emailVerified = true;
+  else if (action === 'make-promoter') u.promoter ||= { bio: '', links: { instagram: '', website: '' } };
+  else if (action === 'remove-promoter') u.promoter = null;
+  else fail(400, 'Unknown action');
+  save();
+  return { ok: true };
+});
+
+route('GET', '/api/admin/mixes', ({ url, me }) => {
+  requireAdmin(me);
+  const { q, offset, size } = page(url);
+  const status = url.searchParams.get('status') || '';
+  const c = counts();
+  const list = db.mixes.filter(m => (!status || m.status === status) && (!q || m.title.toLowerCase().includes(q) || userById(m.djId)?.name.toLowerCase().includes(q)))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return { total: list.length, mixes: list.slice(offset, offset + size).map(m => ({ ...pubMix(m, c), hasAudio: !!m.audio })) };
+});
+
+route('POST', '/api/admin/mixes/:id', async ({ req, params, me }) => {
+  requireAdmin(me);
+  const m = mixById(params.id) || fail(404, 'Mix not found');
+  const { action } = await readJson(req);
+  if (action === 'remove') m.status = 'removed';
+  else if (action === 'restore') m.status = m.audio || userById(m.djId)?.demo ? 'live' : 'draft';
+  else fail(400, 'Unknown action');
+  save();
+  return { status: m.status };
+});
+
+route('GET', '/api/admin/events', ({ url, me }) => {
+  requireAdmin(me);
+  const { q, offset, size } = page(url);
+  const when = url.searchParams.get('when') || 'upcoming';
+  const x = eventCtx(me);
+  const list = db.events.filter(e => (when === 'past' ? e.date < todayStr() : e.date >= todayStr())
+    && (!q || e.title.toLowerCase().includes(q) || e.venue.toLowerCase().includes(q) || userById(e.hostId)?.name.toLowerCase().includes(q)))
+    .sort(when === 'past' ? (a, b) => b.date.localeCompare(a.date) : byDateTime);
+  return { total: list.length, events: list.slice(offset, offset + size).map(e => ({ ...pubEvent(e, x), views: e.views || 0 })) };
+});
+
+route('DELETE', '/api/admin/events/:id', ({ params, me }) => {
+  requireAdmin(me);
+  const e = db.events.find(x => x.id === params.id) || fail(404, 'Event not found');
+  db.events = db.events.filter(x => x !== e);
+  db.rsvps = db.rsvps.filter(r => r.eventId !== e.id);
+  db.eventSaves = db.eventSaves.filter(r => r.eventId !== e.id);
+  for (const m of db.mixes) if (m.eventId === e.id) m.eventId = null;
+  save();
+  return { ok: true };
+});
+
+/* ---------- app sign-in (iOS and Android) ---------- */
+
+// Native apps sign in for a token and send it as "Authorization: Bearer <token>". It's the same session store as the website.
+function appToken(u, device) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.sessions[hashToken(token)] = { userId: u.id, at: now(), app: str(device || 'app', 60) };
+  save();
+  return token;
+}
+
+route('POST', '/api/auth/token', async ({ req }) => {
+  const b = await readJson(req);
+  const email = String(b.email || '').trim().toLowerCase();
+  limit(`login-ip:${clientIp(req)}`, 30, 15 * 60e3);
+  limit(`login:${email}`, 10, 15 * 60e3, 'Too many tries for this account. Wait 15 minutes or reset your password.');
+  const u = db.users.find(x => x.email === email);
+  if (!u || u.demo || !checkPassword(u, String(b.password || ''))) fail(401, 'Email or password is incorrect');
+  if (u.disabledAt) fail(403, 'This account has been suspended');
+  return { token: appToken(u, b.device), expiresInDays: SESSION_DAYS, user: meFull(u) };
+});
+
+route('DELETE', '/api/auth/token', ({ req }) => {
+  const tok = bearerToken(req);
+  if (tok) { delete db.sessions[hashToken(tok)]; save(); }
+  return { ok: true };
 });
 
 route('GET', '/api/studio', ({ me }) => {
@@ -1495,8 +1732,11 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(req, res, url.pathname);
   }
   try {
+    // Version 1 of the API is the current one; apps call /api/v1/… so later changes can live alongside.
+    if (url.pathname.startsWith('/api/v1/')) url.pathname = '/api/' + url.pathname.slice(8);
     // Every state-changing request must come from our own scripts (blocks cross-site form posts).
-    if (req.method !== 'GET' && req.headers['x-cueup'] !== '1') fail(403, 'Forbidden');
+    // Apps using a bearer token aren't exposed to that, since browsers never add the header on their own.
+    if (req.method !== 'GET' && req.headers['x-cueup'] !== '1' && !bearerToken(req) && url.pathname !== '/api/auth/token') fail(403, 'Forbidden');
     const r = routes.find(x => x.method === req.method && x.re.test(url.pathname));
     if (!r) fail(404, 'Not found');
     const params = url.pathname.match(r.re).groups || {};

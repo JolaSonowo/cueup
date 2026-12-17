@@ -1,6 +1,6 @@
 /* Talking to the Cueup server, and the signed-in user's session. */
 
-export const session = { me: null, demo: false, inviteOnly: false, liked: new Set(), following: new Set(), going: new Set() };
+export const session = { me: null, demo: false, demoAdmin: false, inviteOnly: false, saved: new Set(), liked: new Set(), following: new Set(), going: new Set() };
 
 export async function api(path, { method = 'GET', body } = {}) {
   const opts = { method, headers: {}, credentials: 'same-origin' };
@@ -18,12 +18,14 @@ export function setMe(user) {
   session.liked = new Set(user?.liked || []);
   session.following = new Set(user?.following || []);
   session.going = new Set(user?.going || []);
+  session.saved = new Set(user?.saved || []);
 }
 
 export async function refreshMe() {
   const r = await api('/api/me');
   session.demo = r.demo;
   session.inviteOnly = !!r.inviteOnly;
+  session.demoAdmin = !!r.demoAdmin;
   setMe(r.user);
   return r.user;
 }

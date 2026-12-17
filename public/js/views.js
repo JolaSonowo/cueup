@@ -3,6 +3,7 @@ import { GENRES, GENRE_INDEX, CITIES, CITY_INDEX, nearestCity, userArt, mixArt }
 import { api, session, setMe, uploadFile, uploadResumable } from './api.js';
 import { computePeaks } from './peaks.js';
 import { importTracklist } from './tracklist-import.js';
+import { dailyChart, rankList, bindCharts } from './charts.js';
 import * as Theme from './theme.js';
 import { remember, continueList, player, currentTime } from './player.js';
 import {
@@ -162,9 +163,12 @@ export async function viewLanding() {
       <section class="section"><div class="sec-row"><h2 class="sec-title">Pick a sound</h2><a class="see-all" href="/genres">All genres</a></div><div class="gtiles">${GENRES.map(g => genreTile(g, ex.genres.find(x => x.id === g.id)?.count)).join('')}</div></section>
       ${mixRail('Popular right now', t.slice(0, 12))}
       ${lv.lives.length ? rail('<span class="live-dot"></span>Live now', lv.lives.map(liveCard).join(''), { link: '/live', sub: 'DJs streaming right now. Jump in and say hi.' }) : ''}
-      <section class="dj-strip">
-        <div><strong>Are you a DJ?</strong><p class="dim">Upload your mixes, go live and post your events on Cueup.</p></div>
-        <div class="cta-row"><a class="btn sm" href="/join?dj=1">Join as a DJ</a>${session.demo ? '<button class="btn ghost sm" data-demo="dj">See the DJ demo</button>' : ''}</div>
+      <section class="section"><h2 class="sec-title">One place for the whole night</h2>
+        <div class="audiences">
+          <article class="audience"><span class="aud-ic">${icon('headphones')}</span><h3>For listeners</h3><p class="dim">Stream full DJ sets with tracklists, watch DJs live, follow friends and see the parties they’re going to.</p><div class="cta-row"><a class="btn primary sm" href="/join">Join free</a>${session.demo ? '<button class="btn ghost sm" data-demo="listener">Try the demo</button>' : ''}</div></article>
+          <article class="audience"><span class="aud-ic">${icon('disc')}</span><h3>For DJs</h3><p class="dim">Upload mixes straight from your DJ software, go live from your own setup, post your sets and grow a following.</p><div class="cta-row"><a class="btn primary sm" href="/join?role=dj">Join as a DJ</a>${session.demo ? '<button class="btn ghost sm" data-demo="dj">See the DJ demo</button>' : ''}</div></article>
+          <article class="audience"><span class="aud-ic">${icon('ticket')}</span><h3>For promoters</h3><p class="dim">List your nights, book DJs from Cueup, link your tickets and see who’s going, saving and viewing.</p><div class="cta-row"><a class="btn primary sm" href="/join?role=promoter">Join as a promoter</a>${session.demo ? '<button class="btn ghost sm" data-demo="promoter">See the promoter demo</button>' : ''}</div></article>
+        </div>
       </section>
 `,
   };
@@ -202,7 +206,7 @@ export async function viewHome() {
 /* ---------- plans ---------- */
 
 export async function viewPlans() {
-  const { events } = await api('/api/plans');
+  const { events, saved } = await api('/api/plans');
   const groups = [];
   for (const e of events) {
     const label = whenLabel(e).split(' · ')[0];
@@ -211,10 +215,11 @@ export async function viewPlans() {
   }
   return {
     title: 'Plans · Cueup',
-    html: `<header class="page-head"><h1>Your plans</h1><p class="dim">Events you’re going to.</p></header>
+    html: `<header class="page-head"><h1>Your plans</h1><p class="dim">Events you’re going to, and ones you’ve saved for later.</p></header>
       ${groups.length
         ? groups.map(g => `<section class="day-group"><h2 class="day-label">${esc(g.label)}</h2><div class="erows">${g.items.map(eventRow).join('')}</div></section>`).join('')
-        : emptyState('No plans yet', 'Tap “I’m going” on an event and it will show up here.', '<a class="btn primary" href="/events">Find events</a>')}`,
+        : emptyState('No plans yet', 'Tap “I’m going” on an event and it will show up here.', '<a class="btn primary" href="/events">Find events</a>')}
+      ${saved.length ? `<section class="section"><h2 class="sec-title">${icon('bookmark')}Saved</h2><p class="dim sec-sub">Only you can see these.</p><div class="erows">${saved.map(eventRow).join('')}</div></section>` : ''}`,
   };
 }
 
@@ -415,7 +420,7 @@ export async function viewProfile({ handle }) {
   if (!r) return viewNotFound('That profile doesn’t exist.');
   const u = r.user;
   const a = userArt(u.id);
-  const links = u.dj?.links || {};
+  const links = u.dj?.links || u.promoter?.links || {};
   const booking = bookingHref(links);
   const linkChips = [
     links.instagram && `<a class="lchip" href="${esc(links.instagram)}" target="_blank" rel="noopener noreferrer">${icon('camera')}Instagram</a>`,
@@ -430,13 +435,13 @@ export async function viewProfile({ handle }) {
       <div class="profile-row">
         ${avatar(u, 'xl')}
         <div class="profile-id">
-          <div class="profile-tags">${u.isDj ? '<span class="badge">DJ</span>' : ''}${u.followsYou ? '<span class="tag">Follows you</span>' : ''}</div>
+          <div class="profile-tags">${u.isDj ? '<span class="badge">DJ</span>' : ''}${u.isPromoter ? '<span class="badge">Promoter</span>' : ''}${u.followsYou ? '<span class="tag">Follows you</span>' : ''}</div>
           <h1>${esc(u.name)}</h1>
           <div class="dim">${icon('pin')}${esc(cityName(u.city))} · @${esc(u.handle)}</div>
           <div class="profile-counts"><span><b>${fmtCount(u.followers)}</b> followers</span><span><b>${fmtCount(u.followingCount)}</b> following</span>${u.isDj ? `<span><b>${r.mixes.length}</b> mixes</span>` : ''}</div>
         </div>
         <div class="profile-actions">
-          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Studio</a>` : ''}` : `${followBtn(u)}<button class="icon-btn" data-report="user:${u.id}" aria-label="Report ${esc(u.name)}" title="Report">${icon('flag')}</button>`}
+          ${u.own ? `<a class="btn" href="/settings">${icon('settings')}Edit profile</a>${u.isDj ? `<a class="btn primary" href="/studio">Studio</a>` : ''}${u.isPromoter ? `<a class="btn primary" href="/promoter">Dashboard</a>` : ''}` : `${followBtn(u)}<button class="icon-btn" data-report="user:${u.id}" aria-label="Report ${esc(u.name)}" title="Report">${icon('flag')}</button>`}
         </div>
       </div>
       ${linkChips ? `<div class="link-row">${linkChips}</div>` : ''}
@@ -455,6 +460,14 @@ export async function viewProfile({ handle }) {
               ${u.dj.bookable && booking && !u.own ? `<p class="dim small book-line">${icon('mail')}Bookings: <a class="link" href="${esc(booking)}" ${booking.startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''}>get in touch</a></p>` : ''}</section>` : ''}
           </aside>
         </div>`,
+    };
+  }
+  if (u.promoter) {
+    return {
+      title: `${u.name} · Cueup`,
+      html: `${head}
+        ${u.promoter.bio ? `<p class="lead promoter-bio">${esc(u.promoter.bio)}</p>` : ''}
+        <section class="section"><h2 class="sec-title">${icon('calendar')}Upcoming events</h2>${r.events.length ? `<div class="egrid">${r.events.map(eventCard).join('')}</div>` : emptyState('Nothing announced yet', `Follow ${esc(u.name)} to hear about their next night.`)}</section>`,
     };
   }
   return {
@@ -592,8 +605,10 @@ export async function viewEvent({ id }) {
             <div class="mix-eyebrow"><a class="tag" href="/genre/${e.genre}">${esc(genreName(e.genre))}</a>${e.price ? `<span class="tag">${esc(e.price)}</span>` : ''}</div>
             <h1>${esc(e.title)}</h1>
             <p class="event-meta">${icon('calendar')}${esc(whenLabel(e))}<span class="sep">·</span>${icon('pin')}${esc(e.venue)}, ${esc(cityName(e.city))}</p>
+            ${e.host ? `<p class="hosted-by dim">Hosted by <a class="link" href="/u/${esc(e.host.handle)}">${esc(e.host.name)}</a>${e.host.isPromoter ? ' <span class="tag">Promoter</span>' : ''}</p>` : ''}
             <div class="cta-row">
               ${rsvpBtn(e, 'lg')}
+              <button class="btn ${e.saved ? 'on' : ''}" data-save-event="${e.id}" aria-pressed="${!!e.saved}">${icon('bookmark')}<span>${e.saved ? 'Saved' : 'Save'}</span></button>
               ${e.link ? `<a class="btn" href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">Tickets</a>` : ''}
               <a class="btn" href="${icsHref(e)}" download="${esc(e.title)}.ics">${icon('calendar')}Add to calendar</a>
               <button class="btn" data-share="/event/${e.id}">${icon('share')}Share</button>
@@ -611,9 +626,9 @@ export async function viewEvent({ id }) {
             </div>
           </section>
           ${r.recordings.length ? `<section class="section"><h2 class="sec-title">${icon('disc')}Official recordings</h2><p class="dim sec-sub">Posted by the people who played this night.</p>${mixRows(r.recordings)}</section>`
-            : r.past && (r.own || r.lineup.some(u => u.id === session.me?.id)) ? `<section class="nudge">${icon('upload')}<div><strong>Post the recording</strong><p class="dim small">Upload your set from this night and it shows up here as the official recording.</p></div><a class="btn sm" href="/studio/upload?event=${esc(e.id)}">Upload</a></section>` : ''}
+            : r.past && session.me?.dj && (r.own || r.lineup.some(u => u.id === session.me?.id)) ? `<section class="nudge">${icon('upload')}<div><strong>Post the recording</strong><p class="dim small">Upload your set from this night and it shows up here as the official recording.</p></div><a class="btn sm" href="/studio/upload?event=${esc(e.id)}">Upload</a></section>` : ''}
           ${e.description ? `<section class="section"><h2 class="sec-title">About</h2><p class="prewrap lead">${esc(e.description)}</p></section>` : ''}
-          <section class="section"><h2 class="sec-title">Lineup</h2><div class="dgrid">${r.lineup.map(djCard).join('')}</div></section>
+          <section class="section"><h2 class="sec-title">Lineup</h2>${r.lineup.length ? `<div class="dgrid">${r.lineup.map(djCard).join('')}</div>` : '<p class="dim">Lineup to be announced.</p>'}</section>
         </div>
         <aside class="mix-side">
           <section class="side-card"><h3 class="side-title">${icon('pin')}${esc(e.venue)}</h3><div class="mini-map" id="ev-mini"></div><p class="dim small">${esc(cityName(e.city))}</p></section>
@@ -722,20 +737,28 @@ export async function viewLibrary({ query }) {
 
 function demoButtons() {
   return session.demo ? `<div class="or"><span>or look around first</span></div>
-    <div class="demo-row"><button class="btn wide" data-demo="listener">${icon('headphones')}Demo listener</button><button class="btn wide" data-demo="dj">${icon('disc')}Demo DJ</button></div>` : '';
+    <div class="demo-row"><button class="btn wide" data-demo="listener">${icon('headphones')}Demo listener</button><button class="btn wide" data-demo="dj">${icon('disc')}Demo DJ</button><button class="btn wide" data-demo="promoter">${icon('ticket')}Demo promoter</button>${session.demoAdmin ? `<button class="btn wide" data-demo="admin">${icon('shield')}Demo admin</button>` : ''}</div>` : '';
 }
 
+const ROLES = {
+  listener: ['headphones', 'Listener', 'Stream mixes, follow DJs, find parties'],
+  dj: ['disc', 'DJ', 'Upload mixes, go live, post your sets'],
+  promoter: ['ticket', 'Promoter', 'Post events and book DJs'],
+};
 export async function viewJoin({ query }) {
-  const dj = query.get('dj') === '1';
+  const role = ROLES[query.get('role')] ? query.get('role') : query.get('dj') === '1' ? 'dj' : 'listener';
+  const dj = role === 'dj';
   return {
     title: 'Join Cueup',
     html: `<div class="auth">
       <div class="auth-card">
         <div class="logo"><span class="logo-mark"></span>cueup<sup class="tm" aria-label="trademark">™</sup></div>
-        <h1>${dj ? 'Join as a DJ' : 'Create your free account'}</h1>
-        <p class="dim">${dj ? 'Upload your mixes, post your events and grow a following.' : 'Save mixes, follow DJs and find parties near you.'}</p>
+        <h1>${dj ? 'Join as a DJ' : role === 'promoter' ? 'Join as a promoter' : 'Create your free account'}</h1>
+        <p class="dim">${dj ? 'Upload your mixes, post your events and grow a following.' : role === 'promoter' ? 'Post your events, book Cueup DJs and see who’s coming.' : 'Save mixes, follow DJs and find parties near you.'}</p>
         <form id="join" class="form" novalidate>
-          <input type="hidden" name="role" value="${dj ? 'dj' : 'listener'}">
+          <div class="role-pick" role="radiogroup" aria-label="I’m joining as">
+            ${Object.entries(ROLES).map(([k, [ic, label, hint]]) => `<label class="role-opt"><input type="radio" name="role" value="${k}" ${k === role ? 'checked' : ''}><span>${icon(ic)}<b>${label}</b><small>${hint}</small></span></label>`).join('')}
+          </div>
           <label class="field"><span>Name</span><input name="name" autocomplete="name" maxlength="40" required></label>
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label>
           <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
@@ -755,7 +778,7 @@ export async function viewJoin({ query }) {
         formError(form, '');
         const f = new FormData(form);
         try {
-          const { user } = await api('/api/signup', { method: 'POST', body: { name: f.get('name'), email: f.get('email'), password: f.get('password'), city: f.get('city'), isDj: f.get('role') === 'dj', invite: f.get('invite') || '' } });
+          const { user } = await api('/api/signup', { method: 'POST', body: { name: f.get('name'), email: f.get('email'), password: f.get('password'), city: f.get('city'), role: f.get('role'), invite: f.get('invite') || '' } });
           setMe(user);
           window.cueup.go('/welcome');
         } catch (err) { formError(form, err.message); }
@@ -871,52 +894,167 @@ export async function viewVerify({ query }) {
   }
 }
 
-export async function viewAdmin() {
+const ADMIN_TABS = [['overview', 'chart', 'Overview'], ['users', 'users', 'Users'], ['mixes', 'disc', 'Mixes'], ['events', 'calendar', 'Events'], ['reports', 'flag', 'Reports']];
+const roleLabel = { listener: 'Listener', dj: 'DJ', promoter: 'Promoter', staff: 'Staff' };
+const shortDate = t => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+export async function viewAdmin({ query }) {
   if (!session.me?.isAdmin) return viewNotFound();
-  const { reports } = await api('/api/admin/reports');
-  const open = reports.filter(r => r.status === 'open');
-  const done = reports.filter(r => r.status !== 'open');
-  const who = u => (u ? `<a class="link" href="/u/${esc(u.handle)}">${esc(u.name)}</a> <span class="dim">${esc(u.email)}</span>${u.strikes ? ` <span class="tag">${u.strikes} strike${u.strikes > 1 ? 's' : ''}</span>` : ''}${u.disabled ? ' <span class="tag warn">Suspended</span>' : ''}` : '<span class="dim">Gone</span>');
-  const row = r => {
-    const t = r.target;
-    const what = !t ? '<span class="dim">Already removed</span>'
-      : r.kind === 'comment' ? `<blockquote>${esc(t.text)}</blockquote>`
-      : `<a class="strong link" href="${esc(t.url)}">${esc(t.title)}</a>${t.status === 'removed' ? ' <span class="tag warn">Removed</span>' : ''}`;
-    const actions = r.status !== 'open' ? `<span class="dim small">${r.status === 'dismissed' ? 'Dismissed' : `Done: ${esc(r.action)}`} · ${timeAgo(r.resolvedAt)}</span>`
-      : `<div class="cta-row">
-          ${t ? (r.kind === 'mix' && r.reason === 'copyright' ? `<button class="btn sm danger" data-admin="${r.id}:remove-copyright">Remove + strike</button>` : '')
-            + `<button class="btn sm danger" data-admin="${r.id}:remove">${r.kind === 'user' ? 'Suspend' : 'Remove'}</button>` : ''}
-          ${t && r.kind !== 'user' && t.owner && !t.owner.disabled ? `<button class="btn sm" data-admin="${r.id}:suspend">Suspend owner</button>` : ''}
-          <button class="btn sm" data-admin="${r.id}:dismiss">Dismiss</button></div>`;
-    return `<article class="report-row${r.status === 'open' ? '' : ' done'}">
-      <div class="report-head"><span class="badge">${esc(r.kind)}</span><strong>${esc(r.reasonLabel)}</strong><span class="dim small">${timeAgo(r.at)}</span></div>
-      <div>${what}</div>
-      ${t?.owner ? `<div class="small">${r.kind === 'user' ? 'Account' : 'Posted by'} ${who(t.owner)}</div>` : ''}
-      ${r.claimant ? `<div class="small claimant"><b>Copyright notice</b> from ${esc(r.claimant.name)}${r.claimant.organisation ? ` (${esc(r.claimant.organisation)})` : ''}, <a class="link" href="mailto:${esc(r.claimant.email)}">${esc(r.claimant.email)}</a>. Signed “${esc(r.claimant.signature)}”.</div>`
-        : `<div class="small dim">Reported by ${who(r.reporter)}</div>`}
-      ${r.details ? `<p class="prewrap small">${esc(r.details)}</p>` : ''}
-      ${actions}
-    </article>`;
-  };
+  const tab = ADMIN_TABS.some(([k]) => k === query.get('tab')) ? query.get('tab') : 'overview';
+  const q = query.get('q') || '';
+  const filter = query.get('f') || '';
+  const link = (changes = {}) => { const u = new URLSearchParams({ tab, q, f: filter, ...changes }); for (const [k, v] of [...u]) if (!v || (k === 'tab' && v === 'overview')) u.delete(k); return `/admin${u.toString() ? '?' + u : ''}`; };
+  const body = await ADMIN[tab]({ q, filter, link });
+  const searchBox = ['users', 'mixes', 'events'].includes(tab) ? `<form class="admin-search" id="admin-search"><input name="q" value="${esc(q)}" placeholder="Search ${tab}" aria-label="Search ${tab}"><button class="btn sm">Search</button></form>` : '';
   return {
-    title: 'Reports · Cueup',
-    html: `<header class="page-head"><h1>Reports</h1><p class="dim">${open.length ? `${open.length} waiting for review.` : 'Nothing waiting. Nice.'} Removing a mix after a copyright notice gives the DJ a strike; three strikes suspends the account.</p></header>
-      <div class="report-list">${open.map(row).join('') || emptyState('All clear', 'New reports show up here, and admins get an email.')}</div>
-      ${done.length ? `<h2 class="sec-title">Recently handled</h2><div class="report-list">${done.map(row).join('')}</div>` : ''}`,
+    title: 'Admin · Cueup',
+    html: `<header class="page-head"><div class="eyebrow">Admin</div><h1>Cueup admin</h1></header>
+      <nav class="admin-tabs" aria-label="Admin sections">${ADMIN_TABS.map(([k, ic, l]) => `<a href="${link({ tab: k, q: '', f: '' })}" class="${k === tab ? 'on' : ''}" ${k === tab ? 'aria-current="page"' : ''}>${icon(ic)}${l}${k === 'reports' && body.open ? ` <span class="count">${body.open}</span>` : ''}</a>`).join('')}</nav>
+      ${searchBox}${body.html}`,
     after(root) {
+      bindCharts(root);
+      $('#admin-search', root)?.addEventListener('submit', e => { e.preventDefault(); window.cueup.go(link({ q: e.target.q.value.trim() })); });
       root.addEventListener('click', async e => {
-        const b = e.target.closest('[data-admin]');
+        const b = e.target.closest('[data-admin],[data-admin-user],[data-admin-mix],[data-admin-event]');
         if (!b) return;
-        const [id, action] = b.dataset.admin.split(':');
-        const sure = { remove: 'Remove this for everyone?', 'remove-copyright': 'Remove this mix and give the DJ a copyright strike?', suspend: 'Suspend this account? They’ll be logged out and their profile hidden.' }[action];
+        const d = b.dataset;
+        const [path, method, payload, sure] = d.admin ? (() => { const [id, action] = d.admin.split(':'); return [`/api/admin/reports/${id}`, 'POST', { action }, { remove: 'Remove this for everyone?', 'remove-copyright': 'Remove this mix and give the DJ a copyright strike?', suspend: 'Suspend this account? They’ll be logged out and their profile hidden.' }[action]]; })()
+          : d.adminUser ? (() => { const [id, action] = d.adminUser.split(':'); return [`/api/admin/users/${id}`, 'POST', { action }, action === 'suspend' ? 'Suspend this account? They’ll be logged out and their profile and mixes hidden.' : null]; })()
+          : d.adminMix ? (() => { const [id, action] = d.adminMix.split(':'); return [`/api/admin/mixes/${id}`, 'POST', { action }, action === 'remove' ? 'Remove this mix for everyone?' : null]; })()
+          : [`/api/admin/events/${d.adminEvent}`, 'DELETE', undefined, 'Delete this event for everyone? People who said they’re going will lose it from their plans.'];
         if (sure && !confirm(sure)) return;
         b.disabled = true;
-        try { await api(`/api/admin/reports/${id}`, { method: 'POST', body: { action } }); toast('Done'); window.cueup.go('/admin', { replace: true }); }
+        try { await api(path, { method, body: payload }); toast('Done'); window.cueup.go(location.pathname + location.search, { replace: true }); }
         catch (err) { b.disabled = false; toast(err.message); }
       });
     },
   };
 }
+
+const pager = (total, shown) => (total > shown ? `<p class="dim small">Showing ${shown} of ${fmtCount(total)}. Search to narrow it down.</p>` : `<p class="dim small">${fmtCount(total)} total</p>`);
+const filterChips = (opts, filter, link) => `<div class="chips small-chips admin-filters">${opts.map(([k, l]) => `<a class="chip ${filter === k ? 'on' : ''}" href="${link({ f: k })}">${l}</a>`).join('')}</div>`;
+
+const ADMIN = {
+  async overview() {
+    const [d, rep] = await Promise.all([api('/api/admin/overview'), api('/api/admin/reports')]);
+    const t = d.totals;
+    const tile = (label, value, sub = '', href = '') => `<${href ? `a href="${href}"` : 'div'} class="stat">${`<span class="stat-label">${label}</span><strong class="stat-value">${fmtCount(value)}</strong>${sub ? `<span class="stat-sub dim">${sub}</span>` : ''}`}</${href ? 'a' : 'div'}>`;
+    return {
+      open: rep.reports.filter(r => r.status === 'open').length,
+      html: `<div class="stats">
+          ${tile('People', t.users, `${fmtCount(t.newUsers7)} joined this week`, '/admin?tab=users')}
+          ${tile('DJs', t.djs, `${fmtCount(t.promoters)} promoters · ${fmtCount(t.listeners)} listeners`, '/admin?tab=users&f=dj')}
+          ${tile('Live mixes', t.mixes, `${fmtCount(t.drafts)} drafts · ${fmtCount(t.removed)} removed`, '/admin?tab=mixes')}
+          ${tile('Plays', t.plays30, 'last 30 days')}
+          ${tile('Upcoming events', t.upcomingEvents, `${fmtCount(t.rsvps)} RSVPs in total`, '/admin?tab=events')}
+          ${tile('Open reports', t.openReports, t.suspended ? `${t.suspended} suspended accounts` : 'Nothing suspended', '/admin?tab=reports')}
+        </div>
+        ${t.unverified ? `<p class="dim small">${fmtCount(t.unverified)} people haven’t confirmed their email yet.</p>` : ''}
+        <div class="chart-grid">
+          ${dailyChart(d.signups, { title: 'New sign-ups per day', unit: 'sign-ups' })}
+          ${dailyChart(d.plays, { title: 'Plays per day', unit: 'plays' })}
+          ${dailyChart(d.rsvps, { title: 'Event RSVPs per day', unit: 'RSVPs' })}
+        </div>
+        <div class="chart-grid three">
+          ${rankList(d.topMixes.map(m => ({ label: `${m.title} · ${m.dj?.name || ''}`, href: `/mix/${m.id}`, value: m.recentPlays })), { title: 'Top mixes, last 30 days', unit: 'plays' })}
+          ${rankList(d.topGenres.map(g => ({ label: g.name, href: `/genre/${g.id}`, value: g.plays })), { title: 'Top genres by plays', unit: 'plays' })}
+          ${rankList(d.topCities.map(c => ({ label: c.name, value: c.users })), { title: 'Where people are', unit: 'people' })}
+        </div>`,
+    };
+  },
+
+  async users({ q, filter, link }) {
+    const d = await api(`/api/admin/users?q=${encodeURIComponent(q)}&role=${encodeURIComponent(filter)}`);
+    return {
+      html: `${filterChips([['', 'Everyone'], ['listener', 'Listeners'], ['dj', 'DJs'], ['promoter', 'Promoters'], ['suspended', 'Suspended']], filter, link)}
+        <div class="table-wrap"><table class="admin-table">
+          <thead><tr><th>Name</th><th>Role</th><th>City</th><th>Joined</th><th class="num">Mixes</th><th class="num">Events</th><th>Status</th><th></th></tr></thead>
+          <tbody>${d.users.map(u => `<tr>
+            <td><a class="admin-who" href="/u/${esc(u.handle)}">${avatar(u, 'xs')}<span><b>${esc(u.name)}</b><small class="dim">${esc(u.email)}</small></span></a></td>
+            <td>${roleLabel[u.role]}${u.admin ? ' <span class="tag">Admin</span>' : ''}</td>
+            <td>${esc(cityName(u.city))}</td><td class="nowrap">${shortDate(u.createdAt)}</td>
+            <td class="num">${u.mixes}</td><td class="num">${u.events}</td>
+            <td>${u.suspended ? '<span class="tag warn">Suspended</span>' : u.verified ? '<span class="dim small">Active</span>' : '<span class="tag">Unconfirmed</span>'}${u.strikes ? ` <span class="tag">${u.strikes} strike${u.strikes > 1 ? 's' : ''}</span>` : ''}${u.demo ? ' <span class="dim small">demo</span>' : ''}</td>
+            <td class="actions">${u.admin ? '' : `
+              ${!u.verified ? `<button class="btn xs" data-admin-user="${u.id}:verify">Confirm email</button>` : ''}
+              ${u.role === 'listener' || u.role === 'dj' ? `<button class="btn xs" data-admin-user="${u.id}:make-promoter">Make promoter</button>` : ''}
+              ${u.role === 'promoter' ? `<button class="btn xs" data-admin-user="${u.id}:remove-promoter">Remove promoter</button>` : ''}
+              ${u.suspended ? `<button class="btn xs" data-admin-user="${u.id}:restore">Restore</button>` : `<button class="btn xs danger" data-admin-user="${u.id}:suspend">Suspend</button>`}`}</td>
+          </tr>`).join('') || `<tr><td colspan="8" class="dim">Nobody matches.</td></tr>`}</tbody>
+        </table></div>${pager(d.total, d.users.length, link)}`,
+    };
+  },
+
+  async mixes({ q, filter, link }) {
+    const d = await api(`/api/admin/mixes?q=${encodeURIComponent(q)}&status=${encodeURIComponent(filter)}`);
+    return {
+      html: `${filterChips([['', 'All'], ['live', 'Live'], ['draft', 'Drafts'], ['removed', 'Removed']], filter, link)}
+        <div class="table-wrap"><table class="admin-table">
+          <thead><tr><th>Mix</th><th>DJ</th><th>Genre</th><th>Posted</th><th class="num">Plays</th><th>Status</th><th></th></tr></thead>
+          <tbody>${d.mixes.map(m => `<tr>
+            <td><a class="admin-who" href="/mix/${m.id}">${cover(m, 'sm xs')}<span><b>${esc(m.title)}</b>${m.recordedAt ? `<small class="dim">Official recording · ${esc(m.recordedAt.title)}</small>` : ''}</span></a></td>
+            <td>${m.dj ? `<a class="link" href="/u/${esc(m.dj.handle)}">${esc(m.dj.name)}</a>` : ''}</td>
+            <td>${esc(genreName(m.genre))}</td><td class="nowrap">${shortDate(m.createdAt)}</td><td class="num">${fmtCount(m.plays)}</td>
+            <td>${m.status === 'removed' ? '<span class="tag warn">Removed</span>' : m.status === 'draft' ? '<span class="tag">Draft</span>' : '<span class="dim small">Live</span>'}</td>
+            <td class="actions">${m.status === 'removed' ? `<button class="btn xs" data-admin-mix="${m.id}:restore">Restore</button>` : m.status === 'live' ? `<button class="btn xs danger" data-admin-mix="${m.id}:remove">Remove</button>` : ''}</td>
+          </tr>`).join('') || `<tr><td colspan="7" class="dim">No mixes match.</td></tr>`}</tbody>
+        </table></div>${pager(d.total, d.mixes.length, link)}`,
+    };
+  },
+
+  async events({ q, filter, link }) {
+    const when = filter === 'past' ? 'past' : 'upcoming';
+    const d = await api(`/api/admin/events?q=${encodeURIComponent(q)}&when=${when}`);
+    return {
+      html: `${filterChips([['', 'Upcoming'], ['past', 'Past']], filter, link)}
+        <div class="table-wrap"><table class="admin-table">
+          <thead><tr><th>Event</th><th>Host</th><th>Date</th><th>Where</th><th class="num">Going</th><th class="num">Views</th><th>Tickets</th><th></th></tr></thead>
+          <tbody>${d.events.map(e => `<tr>
+            <td><a class="link strong" href="/event/${e.id}">${esc(e.title)}</a><small class="dim block">${e.lineup.map(u => esc(u.name)).join(', ') || 'No lineup'}</small></td>
+            <td>${e.host ? `<a class="link" href="/u/${esc(e.host.handle)}">${esc(e.host.name)}</a>${e.host.isPromoter ? ' <span class="dim small">promoter</span>' : ''}` : ''}</td>
+            <td class="nowrap">${esc(new Date(e.date + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))}</td>
+            <td>${esc(e.venue)}, ${esc(cityName(e.city))}</td><td class="num">${fmtCount(e.going)}</td><td class="num">${fmtCount(e.views)}</td>
+            <td>${e.link ? `<a class="link small" href="${esc(e.link)}" target="_blank" rel="noopener noreferrer">Link</a>` : '<span class="dim small">None</span>'}</td>
+            <td class="actions"><a class="btn xs" href="/studio/event/${e.id}">Edit</a><button class="btn xs danger" data-admin-event="${e.id}">Delete</button></td>
+          </tr>`).join('') || `<tr><td colspan="8" class="dim">No events match.</td></tr>`}</tbody>
+        </table></div>${pager(d.total, d.events.length, link)}`,
+    };
+  },
+
+  async reports() {
+    const { reports } = await api('/api/admin/reports');
+    const open = reports.filter(r => r.status === 'open');
+    const done = reports.filter(r => r.status !== 'open');
+    const who = u => (u ? `<a class="link" href="/u/${esc(u.handle)}">${esc(u.name)}</a> <span class="dim">${esc(u.email)}</span>${u.strikes ? ` <span class="tag">${u.strikes} strike${u.strikes > 1 ? 's' : ''}</span>` : ''}${u.disabled ? ' <span class="tag warn">Suspended</span>' : ''}` : '<span class="dim">Gone</span>');
+    const row = r => {
+      const t = r.target;
+      const what = !t ? '<span class="dim">Already removed</span>'
+        : r.kind === 'comment' ? `<blockquote>${esc(t.text)}</blockquote>`
+        : `<a class="strong link" href="${esc(t.url)}">${esc(t.title)}</a>${t.status === 'removed' ? ' <span class="tag warn">Removed</span>' : ''}`;
+      const actions = r.status !== 'open' ? `<span class="dim small">${r.status === 'dismissed' ? 'Dismissed' : `Done: ${esc(r.action)}`} · ${timeAgo(r.resolvedAt)}</span>`
+        : `<div class="cta-row">
+            ${t ? (r.kind === 'mix' && r.reason === 'copyright' ? `<button class="btn sm danger" data-admin="${r.id}:remove-copyright">Remove + strike</button>` : '')
+              + `<button class="btn sm danger" data-admin="${r.id}:remove">${r.kind === 'user' ? 'Suspend' : 'Remove'}</button>` : ''}
+            ${t && r.kind !== 'user' && t.owner && !t.owner.disabled ? `<button class="btn sm" data-admin="${r.id}:suspend">Suspend owner</button>` : ''}
+            <button class="btn sm" data-admin="${r.id}:dismiss">Dismiss</button></div>`;
+      return `<article class="report-row${r.status === 'open' ? '' : ' done'}">
+        <div class="report-head"><span class="badge">${esc(r.kind)}</span><strong>${esc(r.reasonLabel)}</strong><span class="dim small">${timeAgo(r.at)}</span></div>
+        <div>${what}</div>
+        ${t?.owner ? `<div class="small">${r.kind === 'user' ? 'Account' : 'Posted by'} ${who(t.owner)}</div>` : ''}
+        ${r.claimant ? `<div class="small claimant"><b>Copyright notice</b> from ${esc(r.claimant.name)}${r.claimant.organisation ? ` (${esc(r.claimant.organisation)})` : ''}, <a class="link" href="mailto:${esc(r.claimant.email)}">${esc(r.claimant.email)}</a>. Signed “${esc(r.claimant.signature)}”.</div>`
+          : `<div class="small dim">Reported by ${who(r.reporter)}</div>`}
+        ${r.details ? `<p class="prewrap small">${esc(r.details)}</p>` : ''}
+        ${actions}
+      </article>`;
+    };
+    return {
+      open: open.length,
+      html: `<p class="dim admin-intro">${open.length ? `${open.length} waiting for review.` : 'Nothing waiting. Nice.'} Removing a mix after a copyright notice gives the DJ a strike; three strikes suspends the account.</p>
+        <div class="report-list">${open.map(row).join('') || emptyState('All clear', 'New reports show up here, and admins get an email.')}</div>
+        ${done.length ? `<h2 class="sec-title">Recently handled</h2><div class="report-list">${done.map(row).join('')}</div>` : ''}`,
+    };
+  },
+};
 
 export async function viewWelcome({ query }) {
   const me = session.me;
@@ -959,7 +1097,7 @@ export async function viewWelcome({ query }) {
       $('#finish', root).addEventListener('click', async () => {
         const { user } = await api('/api/me', { method: 'PATCH', body: { onboarded: true } });
         setMe(user);
-        window.cueup.go(user.dj ? '/studio/profile' : '/');
+        window.cueup.go(user.dj ? '/studio/profile' : user.promoter ? '/promoter' : '/');
       });
     },
   };
@@ -997,6 +1135,17 @@ export async function viewSettings() {
           : `<p class="dim">DJ? Turn on a DJ profile to upload mixes and get booked. You keep everything you’ve hearted and followed.</p><button class="btn primary" data-become-dj>${icon('disc')}Become a DJ</button>`}
       </section>
       <section class="form-card narrow">
+        <h2>Promoter profile</h2>
+        ${me.promoter ? `<form id="promoter-form" class="form">
+            <label class="field"><span>About your nights</span><textarea name="bio" rows="3" maxlength="600" placeholder="What kind of parties you run, and where">${esc(me.promoter.bio || '')}</textarea></label>
+            <div class="two"><label class="field"><span>Instagram</span><input name="instagram" value="${esc(me.promoter.links?.instagram || '')}" placeholder="https://instagram.com/…"></label>
+            <label class="field"><span>Website</span><input name="website" value="${esc(me.promoter.links?.website || '')}" placeholder="https://…"></label></div>
+            <p class="form-error" hidden></p>
+            <div class="cta-row"><button class="btn primary" type="submit">Save</button><a class="btn" href="/promoter">Open dashboard</a></div>
+          </form>`
+          : `<p class="dim">Run parties? Turn on a promoter profile to post events, book DJs and see who’s coming.</p><button class="btn" data-become-promoter>${icon('ticket')}Become a promoter</button>`}
+      </section>
+      <section class="form-card narrow">
         <h2>Account</h2>
         <p class="dim">Signed in as ${esc(me.email)}${me.demo ? ' (demo account)' : me.emailVerified ? '' : ' · <b>not confirmed yet</b>'}</p>
         <div class="cta-row">${!me.demo && !me.emailVerified ? `<button class="btn" data-resend-verify>${icon('mail')}Resend confirmation email</button>` : ''}<button class="btn" data-logout>${icon('logout')}Log out</button></div>
@@ -1032,6 +1181,16 @@ export async function viewSettings() {
         Theme.setPref(b.dataset.themePref);
         for (const x of $$('[data-theme-pref]', root)) { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }
       });
+      $('#promoter-form', root)?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const f = e.target;
+        formError(f, '');
+        try {
+          const { user } = await api('/api/me', { method: 'PATCH', body: { promoter: { bio: f.bio.value, links: { instagram: f.instagram.value, website: f.website.value } } } });
+          setMe(user);
+          toast('Saved');
+        } catch (err) { formError(f, err.message); }
+      });
       $('#pw-form', root)?.addEventListener('submit', async e => {
         e.preventDefault();
         const f = e.target;
@@ -1065,6 +1224,47 @@ export async function viewSettings() {
         } catch (err) { formError(form, err.message); }
       });
     },
+  };
+}
+
+/* ---------- promoter dashboard ---------- */
+
+function becomePromoterView() {
+  return {
+    title: 'Promoter dashboard · Cueup',
+    html: `<div class="onboard">${emptyState('Run nights?', 'Turn on a promoter profile to post events, book DJs from Cueup and see who’s coming.', '<button class="btn primary lg" data-become-promoter>Become a promoter</button>')}</div>`,
+  };
+}
+
+export async function viewPromoter() {
+  const me = session.me;
+  if (!me.promoter) return becomePromoterView();
+  const d = await api('/api/promoter');
+  const t = d.totals;
+  const tile = (label, value, sub = '') => `<div class="stat"><span class="stat-label">${label}</span><strong class="stat-value">${fmtCount(value)}</strong>${sub ? `<span class="stat-sub dim">${sub}</span>` : ''}</div>`;
+  const row = e => `<div class="prow">
+      <a class="prow-date" href="/event/${e.id}"><span>${esc(new Date(e.date + 'T12:00:00').toLocaleDateString(undefined, { month: 'short' }))}</span><strong>${new Date(e.date + 'T12:00:00').getDate()}</strong></a>
+      <div class="prow-main"><a class="strong ellipsis" href="/event/${e.id}">${esc(e.title)}</a>
+        <div class="dim small ellipsis">${esc(e.venue)}, ${esc(cityName(e.city))} · ${e.lineup.length ? e.lineup.map(u => esc(u.name)).join(', ') : '<i>No lineup yet</i>'}</div></div>
+      <div class="prow-stats">
+        <span title="Going"><b>${fmtCount(e.going)}</b> going${e.newGoing ? ` <small class="up">+${e.newGoing} this week</small>` : ''}</span>
+        <span title="Saved"><b>${fmtCount(e.saves)}</b> saved</span>
+        <span title="Page views"><b>${fmtCount(e.views)}</b> views</span>
+        ${e.past ? `<span><b>${e.recordings}</b> recording${e.recordings === 1 ? '' : 's'}</span>` : ''}
+      </div>
+      <div class="prow-actions">${!e.link && !e.past ? `<span class="tag warn">No ticket link</span>` : ''}<button class="icon-btn sm" data-share="/event/${e.id}" aria-label="Share ${esc(e.title)}" title="Share">${icon('share')}</button>${e.past ? '' : `<a class="icon-btn sm" href="/studio/event/${e.id}" aria-label="Edit ${esc(e.title)}" title="Edit">${icon('edit')}</a>`}</div>
+    </div>`;
+  return {
+    title: 'Promoter dashboard · Cueup',
+    html: `<header class="page-head row"><div><div class="eyebrow">Promoter</div><h1>${esc(me.name)}</h1><p class="dim">Your nights, who’s coming, and how they’re doing.</p></div>
+        <div class="cta-row"><a class="btn" href="/u/${esc(me.handle)}">${icon('user')}Public page</a><a class="btn primary" href="/studio/event/new">${icon('plus')}Post an event</a></div></header>
+      <div class="stats">${tile('Upcoming events', t.upcoming)}${tile('Going', t.going, 'across upcoming events')}${tile('Saved', t.saves, 'people who bookmarked')}${tile('Page views', t.views)}${tile('Followers', t.followers)}</div>
+      <section class="section">${dailyChart(d.rsvpsByDay, { title: 'New RSVPs per day', unit: 'RSVPs' })}</section>
+      <section class="section"><div class="sec-row"><h2 class="sec-title">Upcoming</h2></div>
+        ${d.upcoming.length ? `<div class="plist">${d.upcoming.map(row).join('')}</div>` : emptyState('No upcoming events', 'Post your next night. Add the DJs you’ve booked and a ticket link, and it shows on the Events page and map.', '<a class="btn primary" href="/studio/event/new">Post an event</a>')}</section>
+      ${d.past.length ? `<section class="section"><h2 class="sec-title">Past</h2><p class="dim sec-sub">DJs on the lineup can post the official recording of a night once it’s happened.</p><div class="plist">${d.past.map(row).join('')}</div></section>` : ''}
+      <section class="nudge">${icon('share')}<div><strong>Sell more tickets</strong><p class="dim small">Share your event page. Friends of people who are going see it on their home page, and everyone nearby sees it on the map.</p></div></section>`,
+    after: root => bindCharts(root),
   };
 }
 
@@ -1129,8 +1329,10 @@ export async function viewStudio() {
 }
 
 export async function viewEventForm({ id }) {
-  if (!session.me.dj) return becomeDjView();
-  let e = { title: '', date: '', time: '22:00', venue: '', city: session.me.city, genre: session.me.dj.genres[0] || session.me.genres[0] || '', price: '', link: '', description: '' };
+  const me = session.me;
+  if (!me.dj && !me.promoter) return becomeDjView();
+  const home = me.promoter ? ['/promoter', 'Promoter dashboard'] : ['/studio', 'Studio'];
+  let e = { title: '', date: '', time: '22:00', venue: '', city: me.city, genre: me.dj?.genres[0] || me.genres[0] || '', price: '', link: '', description: '', lineup: [] };
   if (id) {
     const r = await api(`/api/events/${encodeURIComponent(id)}`).catch(() => null);
     if (!r || !r.own) return viewNotFound('You can only edit your own events.');
@@ -1139,7 +1341,7 @@ export async function viewEventForm({ id }) {
   const minDate = new Date().toISOString().slice(0, 10);
   return {
     title: `${id ? 'Edit event' : 'Post an event'} · Cueup`,
-    html: `<header class="page-head"><div class="eyebrow"><a href="/studio">Studio</a></div><h1>${id ? 'Edit event' : 'Post an event'}</h1><p class="dim">It’ll show on the Events page and map for people nearby, and on your profile.</p></header>
+    html: `<header class="page-head"><div class="eyebrow"><a href="${home[0]}">${home[1]}</a></div><h1>${id ? 'Edit event' : 'Post an event'}</h1><p class="dim">It’ll show on the Events page and map for people nearby, on your profile, and on the profiles of the DJs you book.</p></header>
       <form id="evf" class="form narrow">
         <section class="form-card">
           <label class="field"><span>Event name</span><input name="title" value="${esc(e.title)}" maxlength="80" required placeholder="e.g. Amapiano Sundays"></label>
@@ -1155,6 +1357,10 @@ export async function viewEventForm({ id }) {
             <label class="field"><span>Genre</span><select name="genre" required><option value="">Choose</option>${GENRES.map(g => `<option value="${g.id}" ${e.genre === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
             <label class="field"><span>Price</span><input name="price" value="${esc(e.price)}" maxlength="30" placeholder="Free, £10, ₦5,000…"></label>
           </div>
+          <div class="field"><span>Lineup <small class="dim">(DJs on Cueup${me.dj && !me.promoter ? '; you’re on it already' : ''})</small></span>
+            <div class="lineup-chips" id="lineup-chips"></div>
+            <div class="lineup-search"><input id="lineup-q" placeholder="Search DJs by name" autocomplete="off" aria-label="Add a DJ to the lineup"><div class="lineup-results" id="lineup-results" hidden></div></div>
+          </div>
           <label class="field"><span>Ticket link <small class="dim">(optional)</small></span><input name="link" value="${esc(e.link)}" placeholder="https://…"></label>
           <label class="field"><span>Description <small class="dim">(optional)</small></span><textarea name="description" rows="4" maxlength="1000" placeholder="Dress code, doors, what to expect">${esc(e.description || '')}</textarea></label>
         </section>
@@ -1164,10 +1370,33 @@ export async function viewEventForm({ id }) {
     after(root) {
       bindCityCombos(root);
       const form = $('#evf', root);
+      // Lineup: chips for booked DJs, plus a search box to add more.
+      const lineup = new Map((e.lineup || []).filter(u => u.id !== me.id || me.promoter).map(u => [u.id, u]));
+      const chips = $('#lineup-chips', root), q = $('#lineup-q', root), results = $('#lineup-results', root);
+      const paint = () => { chips.innerHTML = [...lineup.values()].map(u => `<span class="lchip">${avatar(u, 'xs')}${esc(u.name)}<button type="button" class="icon-btn xs" data-unbook="${u.id}" aria-label="Remove ${esc(u.name)}">${icon('close')}</button></span>`).join('') || '<span class="dim small">No DJs added yet.</span>'; };
+      paint();
+      chips.addEventListener('click', ev => { const b = ev.target.closest('[data-unbook]'); if (b) { lineup.delete(b.dataset.unbook); paint(); } });
+      let seq = 0;
+      q.addEventListener('input', async () => {
+        const mine = ++seq;
+        if (!q.value.trim()) { results.hidden = true; return; }
+        const { djs } = await api(`/api/djs?q=${encodeURIComponent(q.value.trim())}`);
+        if (mine !== seq) return;
+        const list = djs.filter(u => !lineup.has(u.id) && u.id !== me.id);
+        results.innerHTML = list.length ? list.map(u => `<button type="button" class="lineup-hit" data-book="${u.id}">${avatar(u, 'xs')}<span>${esc(u.name)}<small class="dim"> · ${esc(cityName(u.city))}</small></span></button>`).join('') : '<p class="dim small pad">No DJs found.</p>';
+        results.hidden = false;
+        results._djs = list;
+      });
+      results.addEventListener('click', ev => {
+        const b = ev.target.closest('[data-book]');
+        if (!b) return;
+        lineup.set(b.dataset.book, results._djs.find(u => u.id === b.dataset.book));
+        q.value = ''; results.hidden = true; paint(); q.focus();
+      });
       form.addEventListener('submit', async ev => {
         ev.preventDefault();
         formError(form, '');
-        const body = Object.fromEntries(new FormData(form));
+        const body = { ...Object.fromEntries(new FormData(form)), lineup: [...lineup.keys()] };
         try {
           const { event } = await api(id ? `/api/events/${id}` : '/api/events', { method: id ? 'PATCH' : 'POST', body });
           toast(id ? 'Event updated' : 'Event posted');
@@ -1176,7 +1405,7 @@ export async function viewEventForm({ id }) {
       });
       $('#ev-delete', root)?.addEventListener('click', async () => {
         if (!confirm(`Cancel “${e.title}”? It will be removed for everyone who said they’re going.`)) return;
-        try { await api(`/api/events/${id}`, { method: 'DELETE' }); toast('Event cancelled'); window.cueup.go('/studio'); } catch (err) { toast(err.message); }
+        try { await api(`/api/events/${id}`, { method: 'DELETE' }); toast('Event cancelled'); window.cueup.go(home[0]); } catch (err) { toast(err.message); }
       });
     },
   };
