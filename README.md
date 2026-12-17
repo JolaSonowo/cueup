@@ -170,16 +170,5 @@ Keep the passwords in a password manager, and turn on two-factor sign-in for Git
 ### What a beta still doesn't cover
 
 - **Music licensing.** The takedown process is the minimum. It isn't a licence. Keep the beta small and invite-only, and ask DJs to upload sets they have the right to share.
-- **Live is peer-to-peer.** Each viewer connects directly to the DJ's browser, so it suits a handful of viewers on normal networks. Bigger audiences need a media server (see below).
+- **Live is peer-to-peer.** Each viewer connects directly to the DJ's browser, so it suits a handful of viewers on normal networks. Bigger audiences need a media server such as LiveKit, Mux or Cloudflare Stream.
 - **One server.** The database is a JSON file held in memory, which is fine for hundreds of users. Move to Postgres before thousands.
-
-## Before this goes public
-
-This is a working prototype, not production infrastructure. To launch it you'd need:
-- **Music licensing.** DJ mixes contain other artists' recordings. Real platforms have licensing deals (for example with PROs and labels) or content ID. Don't host real mixes publicly without that.
-- **A real database and file storage** (for example Postgres plus S3 or R2) in place of the JSON file and local folder.
-- **A media server for Live.** Direct browser-to-browser streaming is fine for testing and small audiences. For real traffic, route streams through a service like LiveKit, Mux, Cloudflare Stream or Agora, and add a TURN server so viewers on strict networks can connect. You’d also want live moderation (reporting, muting chat, blocking) and recording/replays.
-- **Ticketing**, if you want to sell tickets rather than link out to them.
-- **A trademark check on the name "Cueup"** before you commit to it.
-
-All DJs, listeners, mixes, venues and comments in the demo are fictional. Booking emails use example.com.

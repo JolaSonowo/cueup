@@ -101,7 +101,7 @@ Uploads are resumable, so a dropped connection on a phone doesn't lose progress.
 
 ## Live
 
-`GET /live` lists who's live. Live video goes directly between the DJ's device and viewers (WebRTC). `GET /live/stream` is a server-sent events channel for signalling and chat. The app versions will need the same WebRTC handling as `public/js/live.js`. For large audiences, replace this with a media server (see the README).
+`GET /live` lists who's live. Live video goes directly between the DJ's device and viewers (WebRTC). `GET /live/stream` is a server-sent events channel for signalling and chat. The app versions will need the same WebRTC handling as `public/js/live.js`. For large audiences, replace this with a media server such as LiveKit, Mux or Cloudflare Stream.
 
 ## Safety
 
